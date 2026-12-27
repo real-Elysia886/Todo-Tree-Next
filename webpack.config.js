@@ -8,10 +8,10 @@ const config = {
     externalsPresets: {
         node: true,
     },
-    entry: './src/extension.ts',
+    entry: { extension: './src/extension.ts', markWorker: './src/markWorker.ts' },
     output: {
         path: path.resolve(__dirname, 'dist'),
-        filename: 'extension.js',
+        filename: '[name].js',
         libraryTarget: 'commonjs2',
         devtoolModuleFilenameTemplate: '../[resource-path]',
     },

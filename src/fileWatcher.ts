@@ -23,8 +23,7 @@ interface FileWatcherOptions {
     isIncluded: (uri: vscode.Uri) => boolean;
     updateInformation: () => void;
     documentChanged: (document: vscode.TextDocument | undefined) => void;
-    getRootFolders: () => string[] | undefined;
-    searchWorkspaces: (list: string[]) => void;
+    restoreDisk(uri: vscode.Uri): void;
 }
 
 export function register(context: vscode.ExtensionContext, options: FileWatcherOptions): void {
@@ -85,26 +84,12 @@ export function register(context: vscode.ExtensionContext, options: FileWatcherO
                 options.config.scanMode() !== SCAN_MODE_WORKSPACE_ONLY
             ) {
                 if (options.config.isValidScheme(document.uri)) {
-                    if (options.config.scanMode() !== SCAN_MODE_WORKSPACE_AND_OPEN_FILES) {
-                        options.removeFile(document.uri);
-                    } else {
-                        let keep = false;
-                        const tempSearchList = options.getRootFolders() || [];
-
-                        if (tempSearchList.length === 0) {
-                            options.searchWorkspaces(tempSearchList);
-                        }
-
-                        tempSearchList.forEach((p) => {
-                            if (document.fileName === p || document.fileName.indexOf(p + path.sep) === 0) {
-                                keep = true;
-                            }
-                        });
-
-                        if (!keep) {
-                            options.removeFile(document.uri);
-                        }
-                    }
+                    if (
+                        options.config.scanMode() === SCAN_MODE_WORKSPACE_AND_OPEN_FILES &&
+                        document.uri.scheme === 'file'
+                    )
+                        options.restoreDisk(document.uri);
+                    else options.removeFile(document.uri);
                 }
             }
         })

@@ -74,6 +74,30 @@ for (const style of [{}, { flat: true }, { tagsOnly: true }]) {
             tasks().map((t) => t.fsPath),
             [b.fsPath]
         );
+        let reset = false;
+        assert.throws(
+            () =>
+                tree.replaceSnapshot(
+                    [{ uri: uri(''), name: 'sample' }],
+                    {
+                        addToTree(target) {
+                            target.add({ uri: a, line: 4, column: 1, match: 'TODO @partial' });
+                            throw new Error('Interrupted tree build');
+                        },
+                        markAsNotAdded() {
+                            reset = true;
+                        },
+                    },
+                    undefined
+                ),
+            /Interrupted tree build/
+        );
+        assert.true(reset);
+        assert.deepEqual(
+            tasks().map((t) => t.assignee),
+            ['lin'],
+            'previously filtered view survived a partial tree build'
+        );
         tree.clearTreeFilter();
         tree.removeFile(b);
         assert.deepEqual(
@@ -82,6 +106,66 @@ for (const style of [{}, { flat: true }, { tagsOnly: true }]) {
         );
         tree.removeFile(a);
         assert.equal(tasks().length, 0);
+        tree.dispose();
+    });
+}
+for (const style of [{}, { flat: true }, { tagsOnly: true }]) {
+    QUnit.test('Notebook fragments and same-line exports ' + JSON.stringify(style), (assert) => {
+        const tree = loadTree({ ...style, tags: ['TODO'], regex: '($TAGS)' });
+        const uri = { scheme: 'file', fsPath: path.resolve('sample'), authority: '' };
+        const cell = (n) => ({
+            scheme: 'vscode-notebook-cell',
+            fsPath: path.join(uri.fsPath, 'example.ipynb'),
+            fragment: 'ch' + n,
+            authority: '',
+            toString: () => 'vscode-notebook-cell:/sample/example.ipynb#ch' + n,
+        });
+        const tasks = () => {
+            const visit = (n) => (n.type === 'todo' ? [n] : tree.getChildren(n).flatMap(visit));
+            return tree.getChildren().flatMap(visit);
+        };
+        const leaves = (value) => (typeof value === 'string' ? [value] : Object.values(value).flatMap(leaves));
+        const first = cell(1),
+            second = cell(2);
+        tree.clear([{ uri, name: 'sample' }]);
+        const put = (uri, who) => tree.add({ uri, line: 1, column: 1, match: 'TODO P1 @' + who });
+        put(first, 'ana');
+        put(second, 'lin');
+        assert.deepEqual(
+            tasks()
+                .map((t) => t.assignee)
+                .sort(),
+            ['ana', 'lin']
+        );
+        assert.equal(leaves(tree.exportTree()).length, 2);
+        tree.removeFile(first, true);
+        put(first, 'lee');
+        assert.deepEqual(
+            tasks()
+                .map((t) => t.assignee)
+                .sort(),
+            ['lee', 'lin']
+        );
+        tree.removeFile(first);
+        assert.deepEqual(
+            tasks().map((t) => t.uri.fragment),
+            ['ch2']
+        );
+        tree.clear([{ uri, name: 'sample' }]);
+        const file = { ...uri, fsPath: path.join(uri.fsPath, 'demo.ts') };
+        for (const column of [1, 16])
+            tree.add({
+                uri: file,
+                line: 1,
+                column,
+                taskEnd: column === 1 ? 15 : undefined,
+                match: '// TODO P3 @a  // TODO P0 @b',
+            });
+        assert.equal(tasks().length, 2);
+        const exported = leaves(tree.exportTree());
+        assert.equal(exported.length, 2);
+        assert.ok(exported.some((v) => v.includes('@a') && !v.includes('@b')));
+        assert.ok(exported.some((v) => v.includes('@b') && !v.includes('@a')));
         tree.dispose();
     });
 }

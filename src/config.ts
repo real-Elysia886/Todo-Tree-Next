@@ -20,7 +20,7 @@ export function clearCache(): void {
 
 export function init(c: vscode.ExtensionContext): void {
     context = c;
-    refreshTagGroupLookup();
+    refreshTagGroupLookup(false);
 }
 
 export function shouldGroupByTag(): boolean {
@@ -126,7 +126,11 @@ export function isValidScheme(uri: vscode.Uri): boolean {
 
 export function shouldUseBuiltInFileExcludes(): boolean {
     const useBuiltInExcludes = getConfig('todo-tree.filtering').get<string>('useBuiltInExcludes');
-    return useBuiltInExcludes === 'file exclude' || useBuiltInExcludes === 'file and search excludes';
+    return (
+        useBuiltInExcludes === 'file excludes' ||
+        useBuiltInExcludes === 'file exclude' ||
+        useBuiltInExcludes === 'file and search excludes'
+    );
 }
 
 export function shouldUseBuiltInSearchExcludes(): boolean {
@@ -138,16 +142,21 @@ export function shouldIgnoreGitSubmodules(): boolean {
     return getConfig('todo-tree.filtering').get<boolean>('ignoreGitSubmodules', false);
 }
 
-export function refreshTagGroupLookup(): void {
-    const tagGroups = getConfig('todo-tree.general').get<Record<string, string[]>>('tagGroups', {});
-    tagGroupLookup = Object.keys(tagGroups).reduce<Record<string, string>>(
-        (acc, propName) =>
-            tagGroups[propName].reduce<Record<string, string>>((a, num) => {
-                a[num] = propName;
-                return a;
-            }, acc),
-        {}
-    );
+export function refreshTagGroupLookup(validate = true): void {
+    const groups = getConfig('todo-tree.general').get<Record<string, string[]>>('tagGroups', {});
+    const lookup: Record<string, string> = Object.create(null);
+    if (
+        !groups ||
+        typeof groups !== 'object' ||
+        Array.isArray(groups) ||
+        Object.values(groups).some((tags) => !Array.isArray(tags) || tags.some((tag) => typeof tag !== 'string'))
+    ) {
+        if (validate)
+            throw new Error('Invalid todo-tree.general.tagGroups. Each group requires an array of tag names.');
+        return;
+    }
+    for (const [group, tags] of Object.entries(groups)) for (const tag of tags) lookup[tag] = group;
+    tagGroupLookup = lookup;
 }
 
 export function tagGroup(tag: string): string | undefined {

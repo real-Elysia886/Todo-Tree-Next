@@ -1,3 +1,4 @@
+import { taskText } from '../core/pattern';
 import { markdownText } from '../core/diff';
 import { createMatcher, isDone, isOverdue, isUrgent, metadataOf, todayUtc, TodoLike } from '../core/tasks';
 import type { SearchResult, Scope } from './searchResults';
@@ -21,14 +22,14 @@ export interface Entry extends TodoLike {
 export const PAGE_SIZE = 40;
 
 export function entryFor(source: SearchResult, file: string, extract: (text: string) => string): Entry {
-    const text = source.match.slice(source.column - 1);
-    const tag = source.scanner?.tag || extract(text);
+    const text = source.scanner?.task ?? taskText(source.match, source.column - 1, source.taskEnd);
+    const tag = source.scanner?.tag || (source.parsedTag ?? extract(text));
     const metadata = source.scanner ?? metadataOf(text);
     return {
         source,
         file,
         tag,
-        fsPath: source.uri.fsPath,
+        fsPath: file,
         label: text.trim(),
         priority: metadata.priority,
         assignee: metadata.assignee,

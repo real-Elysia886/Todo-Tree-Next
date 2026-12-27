@@ -1,3 +1,4 @@
+import { markdownCheckbox } from '../core/pattern';
 import type { Uri } from 'vscode';
 import type { SearchResult } from './searchResults';
 
@@ -24,6 +25,10 @@ export function scanBuffer(
             line++;
         }
         const end = text.indexOf('\n', offset);
+        const previous = results.at(-1);
+        if (previous?.line === line && !previous.extraLines && !markdownCheckbox.test(previous.match)) {
+            previous.taskEnd = offset - start;
+        }
         const result: SearchResult = {
             uri,
             line,
@@ -33,6 +38,7 @@ export function scanBuffer(
         const extra = hit[0].slice(leading).split(/\r?\n/).slice(1);
         if (extra.length)
             result.extraLines = extra.map((s, i) => ({ uri, line: line + i + 1, column: 1, match: strip(s) }));
+        if (result.column > 1 && markdownCheckbox.exec(result.match)?.[1].toLowerCase() === '[x]') continue;
         results.push(result);
     }
     return results;

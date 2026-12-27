@@ -699,3 +699,14 @@ QUnit.test('gitFiles handles deleted files', function (assert) {
     assert.equal(entries[0].indexStatus, 'D');
     assert.equal(entries[0].file, 'removed.js');
 });
+QUnit.test('root-relative includes and excludes use both platform separators', function (assert) {
+    for (const [name, relative] of [
+        ['C:\\Projects\\sample\\src\\pay.ts', 'src\\pay.ts'],
+        ['/work/sample/src/pay.ts', 'src/pay.ts'],
+    ]) {
+        assert.true(utils.isIncluded(name, ['src/**'], [], relative));
+        assert.false(utils.isIncluded(name, [], ['src/**'], relative));
+        assert.true(utils.isIncluded(name, ['**/pay.ts'], [], relative));
+        assert.false(utils.isIncluded(name, ['other/**'], [], relative));
+    }
+});

@@ -1,3 +1,4 @@
+import { markdownCheckbox } from '../core/pattern';
 import { registerReportPreviews } from './reportPreview';
 import * as vscode from 'vscode';
 import { registerTaskActions } from './taskActions';
@@ -90,6 +91,18 @@ export function activate(context: vscode.ExtensionContext): void {
     const todoTreeView = vscode.window.createTreeView('todo-tree-view', { treeDataProvider: provider });
 
     const session = new ScanSession();
+    let lastEditor = vscode.window.activeTextEditor?.document;
+    // Closing a tab does not always unload its document. A retained language-service
+    // buffer must stop overriding the disk scan unless another group still shows it.
+    const closedTabs = new WeakSet<vscode.TextDocument>();
+    context.subscriptions.push(
+        vscode.window.onDidChangeActiveTextEditor((editor) => {
+            if (editor && config.isValidScheme(editor.document.uri)) {
+                lastEditor = editor.document;
+                closedTabs.delete(editor.document);
+            }
+        })
+    );
     context.subscriptions.push(gitScanner.registerIndexProvider(session), registerTaskActions(isIncluded));
     context.subscriptions.push({
         dispose: () => {
@@ -152,8 +165,13 @@ export function activate(context: vscode.ExtensionContext): void {
         statusBar.onStatusBarClicked(todoTreeView, settingLocation);
     }
 
-    async function scanPath(filename: string, single: boolean, current: () => boolean): Promise<SearchResult[]> {
-        const root = single ? getRootForFile(filename) : filename;
+    async function scanPath(
+        filename: string,
+        single: boolean,
+        current: () => boolean,
+        sourceRoot?: string
+    ): Promise<SearchResult[]> {
+        const root = sourceRoot ?? (single ? getRootForFile(filename) : filename);
         const options = getOptions(root);
         if (scannerClient.enabled(context, options)) {
             try {
@@ -180,7 +198,23 @@ export function activate(context: vscode.ExtensionContext): void {
                 extraLines: match.extraLines?.map(convert),
             };
         }
-        return matches.map(convert);
+        const rows: SearchResult[] = [];
+        for (const match of matches) {
+            const previous = rows.at(-1);
+            const box = markdownCheckbox.exec(match.match);
+            if (box && match.column > 1 && box[1].toLowerCase() === '[x]') continue;
+            if (
+                previous &&
+                previous.uri.fsPath === vscode.Uri.file(match.fsPath).fsPath &&
+                previous.line === match.line &&
+                match.column > previous.column &&
+                !previous.extraLines &&
+                !box
+            )
+                previous.taskEnd = match.column - 1;
+            rows.push(convert(match));
+        }
+        return rows;
     }
 
     function buildGlobsForRipgrep(
@@ -353,6 +387,12 @@ export function activate(context: vscode.ExtensionContext): void {
         statusBarIndicator.show();
         dashboard.refresh();
         try {
+            config.refreshTagGroupLookup();
+            try {
+                new RegExp(config.subTagRegex());
+            } catch (e) {
+                throw new Error('Invalid todo-tree.regex.subTagRegex. ' + String(e));
+            }
             let index = new ResultIndex();
             let message = '';
             if (scope === 'workspace') {
@@ -389,7 +429,7 @@ export function activate(context: vscode.ExtensionContext): void {
                     staged: scope === 'staged',
                     current: job.current,
                     included: isIncluded,
-                    scanFile: (file) => scanPath(file, true, job.current),
+                    scanFile: (file, root) => scanPath(file, true, job.current, root),
                     regex: () => utils.getRegexForEditorSearch(true),
                     maxFileSize: vscode.workspace
                         .getConfiguration('todo-tree.scanner')
@@ -398,10 +438,14 @@ export function activate(context: vscode.ExtensionContext): void {
                 index = result.index;
                 message = result.count ? 'Git · ' + scope + ' (' + result.count + ')' : 'No ' + scope + ' files found.';
             }
+            if (!job.current()) return;
+            provider.replaceSnapshot(vscode.workspace.workspaceFolders, index, currentFilter);
             if (!job.commit(index)) return;
             todoTreeView.message = message;
-            provider.clear(vscode.workspace.workspaceFolders);
-            addResultsToTree();
+            if (index.containsMarkdown()) checkForMarkdownUpgrade();
+            updateInformation();
+            refreshTree();
+            dashboard.refresh();
             return { scope, elapsedMs: session.elapsedMs };
         } catch (error) {
             if (!job.current()) return;
@@ -589,11 +633,13 @@ export function activate(context: vscode.ExtensionContext): void {
                 excludeGlobs = addGlobs(vscode.workspace.getConfiguration('search.exclude'), excludeGlobs);
             }
 
-            const isHidden = utils.isHidden(uri.fsPath);
+            const relative = path.relative(getRootForFile(uri.fsPath), uri.fsPath);
+            const isHidden = utils.isHidden(relative);
             const included = utils.isIncluded(
                 uri.fsPath,
                 includeGlobs.concat(tempIncludeGlobs),
-                excludeGlobs.concat(tempExcludeGlobs)
+                excludeGlobs.concat(tempExcludeGlobs),
+                relative
             );
 
             return included && (!isHidden || includeHiddenFiles);
@@ -604,11 +650,10 @@ export function activate(context: vscode.ExtensionContext): void {
 
     function shouldScanDocument(document: vscode.TextDocument) {
         return (
+            (document.isDirty || !closedTabs.has(document)) &&
             config.isValidScheme(document.uri) &&
             isIncluded(document.uri) === true &&
-            (config.scanMode() !== SCAN_MODE_CURRENT_FILE ||
-                (vscode.window.activeTextEditor &&
-                    document.fileName === vscode.window.activeTextEditor.document.fileName))
+            (config.scanMode() !== SCAN_MODE_CURRENT_FILE || document === lastEditor)
         );
     }
 
@@ -1068,7 +1113,9 @@ export function activate(context: vscode.ExtensionContext): void {
             if (
                 config.scanMode() === SCAN_MODE_WORKSPACE_AND_OPEN_FILES &&
                 session.scope === 'workspace' &&
-                vscode.workspace.textDocuments.some((doc) => doc.uri.toString() === uri.toString())
+                vscode.workspace.textDocuments.some(
+                    (doc) => !closedTabs.has(doc) && doc.uri.toString() === uri.toString()
+                )
             )
                 return;
             onFilesChanged();
@@ -1094,6 +1141,36 @@ export function activate(context: vscode.ExtensionContext): void {
                 void rebuild();
             })
         );
+        context.subscriptions.push(
+            vscode.window.tabGroups.onDidChangeTabs(({ closed, opened }) => {
+                if (!closed.length && !opened.length) return;
+                const files = (tabs: readonly vscode.Tab[]) =>
+                    new Set(
+                        tabs.flatMap(({ input }) =>
+                            input instanceof vscode.TabInputText
+                                ? [input.uri.toString()]
+                                : input instanceof vscode.TabInputTextDiff
+                                  ? [input.modified.toString(), input.original.toString()]
+                                  : []
+                        )
+                    );
+                const removed = files(closed),
+                    remaining = files(vscode.window.tabGroups.all.flatMap((group) => group.tabs));
+                for (const doc of vscode.workspace.textDocuments) {
+                    if (doc.uri.scheme !== 'file') continue;
+                    const key = doc.uri.toString();
+                    if (remaining.has(key)) {
+                        if (closedTabs.delete(doc) && shouldRefreshFile()) refreshFile(doc);
+                    } else if (removed.has(key) && !doc.isDirty) {
+                        closedTabs.add(doc);
+                        session.forget(key);
+                        if (session.scope !== 'workspace' || !shouldRefreshFile()) continue;
+                        if (config.scanMode() === SCAN_MODE_WORKSPACE_AND_OPEN_FILES) onFilesChanged();
+                        else removeFile(doc.uri);
+                    }
+                }
+            })
+        );
         fileWatcher.register(context, {
             config: config,
             removeFile,
@@ -1113,8 +1190,11 @@ export function activate(context: vscode.ExtensionContext): void {
             isIncluded: isIncluded,
             updateInformation: updateInformation,
             documentChanged: documentChanged,
-            getRootFolders: getRootFolders,
-            searchWorkspaces: searchWorkspaces,
+            // An open buffer can overlay an ignored, removed or externally changed file.
+            // Reapply the scanner's disk rules when the overlay disappears.
+            restoreDisk: (uri) => {
+                if (session.scope === 'workspace' && session.index.has(uri)) onFilesChanged();
+            },
         });
 
         context.subscriptions.push(
@@ -1159,8 +1239,7 @@ export function activate(context: vscode.ExtensionContext): void {
                     }
 
                     if (e.affectsConfiguration('todo-tree.general.tagGroups')) {
-                        config.refreshTagGroupLookup();
-                        rebuild();
+                        void runScan(session.scope);
                         documentChanged();
                     } else if (
                         e.affectsConfiguration('todo-tree.tree.showCountsInTree') ||
@@ -1178,7 +1257,7 @@ export function activate(context: vscode.ExtensionContext): void {
                         e.affectsConfiguration('search.exclude') ||
                         e.affectsConfiguration('files.exclude')
                     ) {
-                        rebuild();
+                        void runScan(e.affectsConfiguration('todo-tree.tree.scanMode') ? 'workspace' : session.scope);
                         documentChanged();
                     } else if (e.affectsConfiguration('todo-tree.general.showActivityBarBadge')) {
                         updateInformation();
@@ -1194,7 +1273,7 @@ export function activate(context: vscode.ExtensionContext): void {
         context.subscriptions.push(
             vscode.workspace.onDidChangeWorkspaceFolders(function () {
                 scannerClient.kill();
-                void rebuild();
+                void runScan(session.scope);
             })
         );
 

@@ -42,7 +42,11 @@ export function renderShell(template: string, script: string, css: string, sourc
 
 function entries(session: ScanSession) {
     return Array.from(session.index.values(), (match) =>
-        entryFor(match, vscode.workspace.asRelativePath(match.uri), (text) => utils.extractTag(text).tag)
+        entryFor(
+            match,
+            vscode.workspace.asRelativePath(match.uri, false).replaceAll('\\', '/'),
+            (text) => utils.extractTag(text).tag
+        )
     );
 }
 

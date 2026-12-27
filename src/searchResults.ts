@@ -5,6 +5,8 @@ import type { ScannerMatch } from './types';
 export interface SearchResult {
     uri: Uri;
     match: string;
+    parsedTag?: string;
+    taskEnd?: number;
     line: number;
     column: number;
     scanner?: ScannerMatch['scanner'];
@@ -34,6 +36,10 @@ export class ResultIndex {
         this.files.delete(uri.toString());
         this.pending.delete(uri.toString());
         for (const match of matches) this.add(match);
+    }
+
+    has(uri: Uri) {
+        return this.files.has(uri.toString());
     }
 
     *values(): IterableIterator<SearchResult> {

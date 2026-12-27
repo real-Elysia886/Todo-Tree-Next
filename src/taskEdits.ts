@@ -1,3 +1,18 @@
+/** Search is deliberately permissive. Editing requires a recognizable comment or text task. */
+export function editableTask(line: string, start: number, tag: string, language: string) {
+    const prefix = line.slice(0, start).trim();
+    const prose = /^(?:markdown|plaintext|mdx|restructuredtext|asciidoc)$/.test(language);
+    if (prose && /^(?:[-*+]|\d+[.)])?$/.test(prefix)) return true;
+    // A quoted marker or an expression such as TODO?.run() is never an edit target.
+    if (/['"\x60]/.test(prefix)) return false;
+    if (/^\[[ xX]\]$/.test(tag) && !/^(?:\s|$)/.test(line.slice(start + tag.length))) return false;
+    if (/^(?:python|ruby|shellscript|powershell|yaml|toml|perl|r|dockerfile)$/.test(language))
+        return /(?:^|\s)#$/.test(prefix);
+    if (/^(?:sql|lua|haskell)$/.test(language)) return /(?:^|\s)--$/.test(prefix);
+    if (/^(?:html|xml|vue|svelte)$/.test(language) && prefix.endsWith('<!--')) return true;
+    return /(?:\/\/+|\/\*+)$/.test(prefix) && !/^(?:json|css|html|xml)$/.test(language);
+}
+
 /** Return only the token to change. Leave comment markers, names, labels and spacing untouched. */
 export interface TaskChange {
     kind: 'complete' | 'reopen' | 'priority';

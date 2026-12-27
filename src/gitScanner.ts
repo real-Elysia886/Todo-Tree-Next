@@ -11,7 +11,7 @@ interface GitScan {
     staged: boolean;
     current(): boolean;
     included(uri: vscode.Uri): boolean;
-    scanFile(filename: string): Promise<SearchResult[]>;
+    scanFile(filename: string, root: string): Promise<SearchResult[]>;
     regex(): RegExp;
     maxFileSize: number;
 }
@@ -38,7 +38,7 @@ export async function scanGitFiles(options: GitScan) {
             // Respect cancellation between small batches, with stable insertion order.
             for (let i = 0; i < files.length && options.current(); i += 4) {
                 const batch = files.slice(i, i + 4);
-                const groups = await Promise.all(batch.map((file) => options.scanFile(file)));
+                const groups = await Promise.all(batch.map((file) => options.scanFile(file, root)));
                 groups.forEach((group, j) => index.replace(vscode.Uri.file(batch[j]), group));
             }
         }
@@ -59,7 +59,10 @@ export function getRootForFile(filename: string, getRootFolders: () => string[] 
     return (
         getGitRoots(getRootFolders)
             .sort((a, b) => b.length - a.length)
-            .find((root) => filename === root || filename.startsWith(root + path.sep)) ?? path.dirname(filename)
+            .find((root) => {
+                const relative = path.relative(root, filename);
+                return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+            }) ?? path.dirname(filename)
     );
 }
 

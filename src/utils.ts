@@ -292,7 +292,7 @@ export function getRegexForRipGrep(): RegExp {
     return RegExp(getRegexSource(), flags);
 }
 
-export function isIncluded(name: string, includes: string[], excludes: string[]): boolean {
+export function isIncluded(name: string, includes: string[], excludes: string[], relative?: string): boolean {
     const posix_includes = includes.map(function (glob) {
         return glob.replace(/\\/g, '/');
     });
@@ -300,11 +300,9 @@ export function isIncluded(name: string, includes: string[], excludes: string[])
         return glob.replace(/\\/g, '/');
     });
 
-    let included = posix_includes.length === 0 || micromatch.isMatch(name, posix_includes);
-    if (included === true && micromatch.isMatch(name, posix_excludes)) {
-        included = false;
-    }
-    return included;
+    const files = [name, ...(relative ? [relative] : [])].map((file) => file.replace(/\\/g, '/'));
+    const any = (patterns: string[]) => files.some((file) => micromatch.isMatch(file, patterns, { dot: true }));
+    return (!posix_includes.length || any(posix_includes)) && !any(posix_excludes);
 }
 
 export function formatLabel(

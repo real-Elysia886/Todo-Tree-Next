@@ -1,10 +1,28 @@
+import jsTokens from 'js-tokens';
 import { markdownCheckbox } from '../core/pattern';
 import * as vscode from 'vscode';
 import * as utils from './utils';
 import * as config from './config';
-import { lineEdits } from './taskEdits';
+import { editableTask, lineEdits } from './taskEdits';
 
 const kind = vscode.CodeActionKind.RefactorRewrite.append('todoTree');
+
+// Line matching cannot distinguish a comment from the contents of a multiline
+// template, JSX or string literal. Tokenize only requested JS/TS edit candidates.
+function commentAt(document: vscode.TextDocument, row: number, column: number) {
+    if (!/^(?:java|type)script(?:react)?$/.test(document.languageId)) return true;
+    const position = new vscode.Position(row, column);
+    const target = document.offsetAt(position);
+    // Bound synchronous work in the extension host. Search still shows large files.
+    if (target > 1024 * 1024) return false;
+    const prefix = document.getText(new vscode.Range(0, 0, row, column + 1));
+    let offset = 0;
+    for (const token of jsTokens(prefix, { jsx: document.languageId.endsWith('react') })) {
+        offset += token.value.length;
+        if (offset > target) return token.type === 'SingleLineComment' || token.type === 'MultiLineComment';
+    }
+    return false;
+}
 
 export function registerTaskActions(included: (uri: vscode.Uri) => boolean) {
     const zh = vscode.env.language.startsWith('zh');
@@ -30,6 +48,7 @@ export function registerTaskActions(included: (uri: vscode.Uri) => boolean) {
                     tag = match.tag;
                     start = hit.index + match.tagOffset;
                 }
+                if (!editableTask(line, start, tag, document.languageId) || !commentAt(document, row, start)) return [];
                 return lineEdits(line, start, tag).map((change) => {
                     const title =
                         change.kind === 'priority'

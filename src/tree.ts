@@ -1,3 +1,4 @@
+import { taskText } from '../core/pattern';
 import * as vscode from 'vscode';
 import * as path from 'path';
 
@@ -6,7 +7,7 @@ import * as icons from './icons';
 import * as config from './config';
 import * as filterQuery from './filterQuery';
 
-import type { SearchResult } from './searchResults';
+import type { ResultIndex, SearchResult } from './searchResults';
 interface ExportNode {
     [name: string]: string | ExportNode;
 }
@@ -25,6 +26,8 @@ export interface TreeNode {
     isExtraLine?: boolean;
     notExported?: boolean;
     pathElement?: string;
+    queryFile?: string;
+    queryText?: string;
     pathLabel?: string;
     tag?: string;
     subTag?: string;
@@ -77,8 +80,24 @@ function tagKey(tag: string, caseSensitive: boolean): string {
     return caseSensitive ? tag : tag.toLowerCase();
 }
 
+// Preserve the original key for the common case and disambiguate collisions in a JSON object.
+function exportKey(parent: ExportNode, label: string, detail: string): string {
+    if (!Object.hasOwn(parent, label)) return label;
+    const key = label + ' (' + detail + ')';
+    let unique = key,
+        suffix = 2;
+    while (Object.hasOwn(parent, unique)) unique = key + ' ' + suffix++;
+    return unique;
+}
+
 function todoKey(node: TreeNode): string {
-    return (node.fsPath || '') + ':' + (node.line || 0) + ':' + (node.column || 0);
+    return (
+        (node.uri?.scheme === 'file' ? node.fsPath : (node.uri?.toString() ?? node.fsPath)) +
+        ':' +
+        (node.line || 0) +
+        ':' +
+        (node.column || 0)
+    );
 }
 
 const PATH = 'path';
@@ -228,7 +247,7 @@ function createSubTagNode(subTag: string): PathNode {
 
 function createTodoNode(result: ScanResult): TaskNode {
     const id = buildCounter * 1000000 + nodeCounter++;
-    let joined = result.match.substr(result.column - 1);
+    let joined = result.scanner?.task ?? taskText(result.match, result.column - 1, result.taskEnd);
     if (result.extraLines) {
         result.extraLines.map(function (extraLine) {
             joined += '\n' + extraLine.match;
@@ -246,20 +265,24 @@ function createTodoNode(result: ScanResult): TaskNode {
         }
     }
 
+    result.parsedTag = extracted.tag;
     const metadata = result.scanner || filterQuery.metadataOf(text);
-    const tagGroup = config.tagGroup(extracted.tag);
+    const tag = result.scanner?.tag || extracted.tag;
+    const tagGroup = config.tagGroup(tag);
 
     const todo: TaskNode = {
         type: TODO,
         fsPath: result.uri.fsPath,
         uri: result.staged?.uri ?? result.uri,
+        queryFile: (vscode.workspace.asRelativePath?.(result.uri, false) ?? result.uri.fsPath).replaceAll('\\', '/'),
+        queryText: joined.trim(),
         label: label,
-        tag: tagGroup ? tagGroup : extracted.tag,
+        tag: tagGroup || tag,
         subTag: extracted.subTag,
-        actualTag: extracted.tag,
+        actualTag: tag,
         line: result.line - 1,
         column: result.column,
-        endColumn: result.match.length + 1,
+        endColumn: result.column + joined.split('\n')[0].length,
         after: extracted.after ? extracted.after.trim() : '',
         before: extracted.before ? extracted.before.trim() : '',
         priority: metadata.priority,
@@ -706,6 +729,28 @@ export class TreeNodeProvider {
         return treeItem;
     }
 
+    // Build the replacement synchronously. Restore the previous tree and lookup tables
+    // if a caller-provided regex or grouping rule fails while materializing a result.
+    replaceSnapshot(
+        folders: readonly vscode.WorkspaceFolder[] | undefined,
+        index: ResultIndex,
+        filter: string | undefined
+    ) {
+        const previous = { nodes, workspaceFolders, currentFilter, nodeCounter, buildCounter };
+        try {
+            this.clear(folders);
+            this.rebuild();
+            index.addToTree(this);
+            this.filter(filter);
+            this.sort();
+        } catch (error) {
+            ({ nodes, workspaceFolders, currentFilter, nodeCounter, buildCounter } = previous);
+            rebuildIndices();
+            index.markAsNotAdded();
+            throw error;
+        }
+    }
+
     clear(folders: readonly vscode.WorkspaceFolder[] | undefined): void {
         nodes = [];
         tagNodeMap.clear();
@@ -739,7 +784,15 @@ export class TreeNodeProvider {
         }
         children.forEach((child) => {
             if (child.type === TODO) {
-                child.visible = !text || matcher(child);
+                child.visible =
+                    !text ||
+                    matcher({
+                        ...child,
+                        fsPath: child.queryFile ?? child.fsPath,
+                        label: child.queryText ?? child.label,
+                        before: undefined,
+                        after: undefined,
+                    });
             }
 
             if (child.nodes !== undefined) {
@@ -855,7 +908,10 @@ export class TreeNodeProvider {
         const fullPath = uri.scheme === 'file' ? uri.fsPath : path.join(uri.authority, uri.fsPath);
         let changed = false;
         const keep = (node: TreeNode): boolean => {
-            if (isTodoNode(node)) return node.fsPath !== fullPath;
+            if (isTodoNode(node))
+                return node.uri && uri.scheme !== 'file'
+                    ? node.uri.toString() !== uri.toString()
+                    : node.uri?.scheme !== 'file' || node.fsPath !== fullPath;
             if (!isPathNode(node)) return true;
             node.nodes = node.nodes.filter(keep);
             if (node.isWorkspaceNode || node.nodes.length > 0) return true;
@@ -904,16 +960,27 @@ export class TreeNodeProvider {
     }
 
     exportChildren(parent: ExportNode, children: TreeNode[]): ExportNode {
+        const lines = new Set<string>(),
+            collisions = new Set<string>();
+        for (const child of children)
+            if (isTodoNode(child) && !child.notExported) {
+                const key = child.fsPath + '#' + child.line;
+                if (lines.has(key)) collisions.add(key);
+                lines.add(key);
+            }
         children.forEach((child) => {
             if (isPathNode(child)) {
-                parent[child.label] = this.exportChildren(Object.create(null), this.getChildren(child));
+                const key = exportKey(parent, child.label, child.fsPath);
+                parent[key] = this.exportChildren(Object.create(null), this.getChildren(child));
             } else if (isTodoNode(child) && !child.notExported) {
                 const format = config.labelFormat();
                 let itemLabel = 'line ' + (child.line + 1);
                 if (config.shouldShowTagsOnly() === true) {
                     itemLabel = child.fsPath + ' ' + itemLabel;
                 }
-                parent[itemLabel] =
+                const detail = 'column ' + child.column + (child.uri?.fragment ? ' #' + child.uri.fragment : '');
+                if (collisions.has(child.fsPath + '#' + child.line)) itemLabel += ' (' + detail + ')';
+                parent[exportKey(parent, itemLabel, detail)] =
                     format !== ''
                         ? utils.formatLabel(format, child) + (child.pathLabel ? ' ' + child.pathLabel : '')
                         : child.label;
