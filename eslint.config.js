@@ -3,7 +3,7 @@ const tsPlugin = require('@typescript-eslint/eslint-plugin');
 
 module.exports = [
     {
-        files: ['src/**/*.ts'],
+        files: ['src/**/*.ts', 'core/**/*.ts', 'webview/**/*.ts', 'mcp/src/**/*.ts', 'scripts/preview.ts'],
         languageOptions: {
             parser: tsParser,
             parserOptions: {

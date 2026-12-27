@@ -26,3 +26,15 @@ mcp/**
 todo-tree-master/**
 node_modules/.cache/**
 bench/**
+
+core/**
+scripts/**
+webview/**/*.ts
+tsconfig.webview.json
+output/**
+.playwright-cli/**
+**/*.map
+bin/**
+**/*.tgz
+resources/screenshot.png
+docs/PORTFOLIO.md

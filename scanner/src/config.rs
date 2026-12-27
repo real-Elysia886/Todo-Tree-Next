@@ -37,6 +37,7 @@ impl ScannerConfig {
     }
 
     pub fn from_json(content: &str) -> Result<Self> {
-        serde_json::from_str(content.trim_start_matches('\u{feff}')).context("failed to parse scanner config")
+        serde_json::from_str(content.trim_start_matches('\u{feff}'))
+            .context("failed to parse scanner config")
     }
 }

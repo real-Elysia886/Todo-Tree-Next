@@ -1,4 +1,6 @@
+import { registerReportPreviews } from './reportPreview';
 import * as vscode from 'vscode';
+import { registerTaskActions } from './taskActions';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as crypto from 'crypto';
@@ -13,7 +15,8 @@ import * as highlights from './highlights';
 import * as config from './config';
 import * as utils from './utils';
 import * as attributes from './attributes';
-import * as searchResults from './searchResults';
+import { ScanSession, ResultIndex, SearchResult, Scope } from './searchResults';
+import { scanBuffer } from './bufferScanner';
 import * as dashboard from './dashboard';
 import * as statusBar from './statusBar';
 import * as exportManager from './exportManager';
@@ -29,36 +32,21 @@ import * as storagePath from './storagePath';
 import * as constants from './constants';
 import * as globUtils from './globUtils';
 
-let searchList: string[] = [];
 let currentFilter: string | undefined;
 let interrupted = false;
 let selectedDocument: string | undefined;
-let refreshTimeout: any;
-let fileRefreshTimeout: any;
-let hideTimeout: any;
-let autoGitRefreshTimer: any;
-let periodicRefreshTimer: any;
+let refreshTimeout: NodeJS.Timeout;
+let rescanTimer: NodeJS.Timeout;
+let hideTimeout: NodeJS.Timeout;
+let autoGitRefreshTimer: NodeJS.Timeout;
+let periodicRefreshTimer: NodeJS.Timeout;
 const lastGitHead: Record<string, string> = {};
-const openDocuments: Record<string, vscode.TextDocument> = {};
-let provider: any;
-let ignoreMarkdownUpdate = false;
-const markdownUpdatePopupOpen = false;
+let provider: tree.TreeNodeProvider;
 
 const SCAN_MODE_WORKSPACE_AND_OPEN_FILES = constants.SCAN_MODE_WORKSPACE_AND_OPEN_FILES;
 const SCAN_MODE_OPEN_FILES = constants.SCAN_MODE_OPEN_FILES;
 const SCAN_MODE_CURRENT_FILE = constants.SCAN_MODE_CURRENT_FILE;
 const SCAN_MODE_WORKSPACE_ONLY = constants.SCAN_MODE_WORKSPACE_ONLY;
-
-const STATUS_BAR_TOTAL = constants.STATUS_BAR_TOTAL;
-const STATUS_BAR_TAGS = constants.STATUS_BAR_TAGS;
-const STATUS_BAR_TOP_THREE = constants.STATUS_BAR_TOP_THREE;
-const STATUS_BAR_CURRENT_FILE = constants.STATUS_BAR_CURRENT_FILE;
-
-const MORE_INFO_BUTTON = constants.MORE_INFO_BUTTON;
-const YES_BUTTON = constants.YES_BUTTON;
-const NEVER_SHOW_AGAIN_BUTTON = constants.NEVER_SHOW_AGAIN_BUTTON;
-const OPEN_SETTINGS_BUTTON = constants.OPEN_SETTINGS_BUTTON;
-const OK_BUTTON = 'OK';
 
 export function activate(context: vscode.ExtensionContext): void {
     let outputChannel: vscode.OutputChannel | undefined;
@@ -101,15 +89,25 @@ export function activate(context: vscode.ExtensionContext): void {
 
     const todoTreeView = vscode.window.createTreeView('todo-tree-view', { treeDataProvider: provider });
 
-    let fileSystemWatcher;
+    const session = new ScanSession();
+    context.subscriptions.push(gitScanner.registerIndexProvider(session), registerTaskActions(isIncluded));
+    context.subscriptions.push({
+        dispose: () => {
+            session.cancel();
+            clearTimeout(refreshTimeout);
+            clearTimeout(rescanTimer);
+            clearTimeout(hideTimeout);
+            clearInterval(autoGitRefreshTimer);
+            clearInterval(periodicRefreshTimer);
+        },
+    });
 
     context.subscriptions.push(provider);
     context.subscriptions.push(statusBarIndicator);
     context.subscriptions.push(todoTreeView);
 
     exportManager.registerContentProvider(context, provider);
-
-    ignoreMarkdownUpdate = context.globalState.get<boolean>('ignoreMarkdownUpdate', false);
+    registerReportPreviews(context);
 
     function resetOutputChannel() {
         if (outputChannel) {
@@ -131,19 +129,19 @@ export function activate(context: vscode.ExtensionContext): void {
     }
 
     function addResultsToTree() {
-        if (searchResults.containsMarkdown()) {
+        if (session.index.containsMarkdown()) {
             checkForMarkdownUpgrade();
         }
 
-        searchResults.addToTree(provider);
+        session.index.addToTree(provider);
+        provider.filter(currentFilter);
 
-        if (interrupted === false) {
+        if (!interrupted && !session.busy) {
             updateInformation();
         }
 
-        provider.filter(currentFilter);
         refreshTree();
-        dashboard.refresh(context, provider);
+        dashboard.refresh();
     }
 
     function updateInformation() {
@@ -154,63 +152,35 @@ export function activate(context: vscode.ExtensionContext): void {
         statusBar.onStatusBarClicked(todoTreeView, settingLocation);
     }
 
-    function search(options: any): Promise<any> {
-        debug('Searching ' + options.filename + '...');
-
-        function runRipgrep() {
-            return ripgrep
-                .search('/', options)
-                .then(function (matches) {
-                    addMatches(matches, options, 'File');
-                })
-                .catch((e) => {
-                    let message = e.message;
-                    if (e.stderr) {
-                        message += ' (' + e.stderr + ')';
-                    }
-                    vscode.window.showErrorMessage('Todo-Tree: ' + message);
-                });
+    async function scanPath(filename: string, single: boolean, current: () => boolean): Promise<SearchResult[]> {
+        const root = single ? getRootForFile(filename) : filename;
+        const options = getOptions(root);
+        if (scannerClient.enabled(context, options)) {
+            try {
+                const matches = single
+                    ? await scannerClient.scanFile(context, root, filename, options)
+                    : await scannerClient.scanWorkspace(context, root, options);
+                return matches.map((match) => ({ ...match, uri: vscode.Uri.file(match.fsPath) }));
+            } catch (error) {
+                if (!current()) return [];
+                if (scannerClient.isRustRequired()) throw error;
+                debug('Rust failed, retrying with ripgrep: ' + String(error));
+            }
+        } else if (scannerClient.isRustRequired()) {
+            throw new Error(scannerClient.unavailableReason(context, options));
         }
 
-        function showRustScannerError(message: string) {
-            vscode.window.showErrorMessage(
-                'Todo-Tree: Rust scanner is selected but unavailable: ' + (message || 'unknown error') + '.'
-            );
-            return Promise.resolve();
+        const matches = await ripgrep.search(root, single ? getOptions(filename) : options);
+        function convert(match: ripgrep.Match): SearchResult {
+            return {
+                uri: vscode.Uri.file(match.fsPath),
+                match: match.match,
+                line: match.line,
+                column: match.column,
+                extraLines: match.extraLines?.map(convert),
+            };
         }
-
-        if (options.filename && scannerClient.isRustRequired() && !scannerClient.enabled(context, options)) {
-            return showRustScannerError(scannerClient.unavailableReason(context, options));
-        }
-
-        if (options.filename && scannerClient.enabled(context, options)) {
-            return scannerClient
-                .scanWorkspace(context, options.filename, options)
-                .then(function (matches) {
-                    addMatches(matches, options, 'Rust Workspace');
-                })
-                .catch((e) => {
-                    if (scannerClient.isRustRequired()) {
-                        return showRustScannerError(e.message);
-                    }
-                    debug('Rust scanner failed; falling back to ripgrep: ' + e.message);
-                    return runRipgrep();
-                });
-        }
-
-        return runRipgrep();
-    }
-
-    function addMatches(matches: any[], options: any, source: string) {
-        if (matches.length > 0) {
-            matches.forEach((match) => {
-                match.uri = vscode.Uri.file(match.fsPath);
-                debug(' Match (' + source + '): ' + JSON.stringify(match));
-                searchResults.add(match);
-            });
-        } else if (options && options.filename) {
-            searchResults.remove(vscode.Uri.file(options.filename));
-        }
+        return matches.map(convert);
     }
 
     function buildGlobsForRipgrep(
@@ -240,7 +210,7 @@ export function activate(context: vscode.ExtensionContext): void {
         const tempExcludeGlobs = context.workspaceState.get<string[]>('excludeGlobs') || [];
         const submoduleExcludeGlobs = context.workspaceState.get<string[]>('submoduleExcludeGlobs') || [];
 
-        const options: any = {
+        const options: ripgrep.SearchOptions = {
             regex: '"' + utils.getRegexSource() + '"',
             unquotedRegex: utils.getRegexSource(),
             rgPath: config.ripgrepPath(),
@@ -271,7 +241,7 @@ export function activate(context: vscode.ExtensionContext): void {
         }
 
         options.outputChannel = outputChannel;
-        options.additional = c.get('ripgrep.ripgrepArgs');
+        options.additional = c.get('ripgrep.ripgrepArgs', '');
         options.maxBuffer = c.get('ripgrep.ripgrepMaxBuffer');
         options.multiline = utils.getRegexSource().indexOf('\\n') > -1 || c.get('regex.enableMultiLine') === true;
 
@@ -316,55 +286,6 @@ export function activate(context: vscode.ExtensionContext): void {
         }
     }
 
-    function refreshOpenFiles() {
-        if (config.scanMode() !== SCAN_MODE_WORKSPACE_ONLY) {
-            Object.keys(openDocuments).map(function (document) {
-                refreshFile(openDocuments[document]);
-            });
-        }
-    }
-
-    function applyGlobs() {
-        const includeGlobs = vscode.workspace.getConfiguration('todo-tree.filtering').get<string[]>('includeGlobs', []);
-        const excludeGlobs = vscode.workspace.getConfiguration('todo-tree.filtering').get<string[]>('excludeGlobs', []);
-
-        const tempIncludeGlobs = context.workspaceState.get<string[]>('includeGlobs') || [];
-        const tempExcludeGlobs = context.workspaceState.get<string[]>('excludeGlobs') || [];
-
-        if (includeGlobs.length + excludeGlobs.length + tempIncludeGlobs.length + tempExcludeGlobs.length > 0) {
-            debug('Applying globs to ' + searchResults.count() + ' items...');
-
-            searchResults.filter(function (match) {
-                return utils.isIncluded(
-                    match.uri.fsPath,
-                    includeGlobs.concat(tempIncludeGlobs),
-                    excludeGlobs.concat(tempExcludeGlobs)
-                );
-            });
-
-            debug('Remaining items: ' + searchResults.count());
-        }
-    }
-
-    function iterateSearchList() {
-        if (searchList.length > 0) {
-            return searchList
-                .reduce((p, entry) => p.finally(() => search(getOptions(entry))), Promise.resolve())
-                .finally(() => {
-                    debug('Found ' + searchResults.count() + ' items');
-                    if (vscode.workspace.getConfiguration('todo-tree.filtering').get('passGlobsToRipgrep') !== true) {
-                        applyGlobs();
-                    }
-                    addResultsToTree();
-                    setButtonsAndContext();
-                });
-        } else {
-            addResultsToTree();
-            setButtonsAndContext();
-            return Promise.resolve();
-        }
-    }
-
     function getRootFolders(): string[] | undefined {
         let rootFolders: string[] = [];
         let valid = true;
@@ -405,41 +326,99 @@ export function activate(context: vscode.ExtensionContext): void {
     }
 
     function rebuild() {
-        todoTreeView.message = '';
+        return runScan('workspace');
+    }
 
-        searchResults.clear();
-        searchList = [];
-
-        provider.clear(vscode.workspace.workspaceFolders);
-
+    async function runScan(scope: Scope) {
+        if (scope !== 'workspace' && !vscode.workspace.isTrusted) {
+            vscode.window.showWarningMessage('Todo Tree: Git scans require a trusted workspace.');
+            return;
+        }
+        const roots = scope === 'workspace' ? [...(getRootFolders() || [])] : getGitRoots();
+        if (scope === 'workspace') {
+            if (config.scanMode() === SCAN_MODE_CURRENT_FILE || config.scanMode() === SCAN_MODE_OPEN_FILES)
+                roots.length = 0;
+            else if (!roots.length) searchWorkspaces(roots);
+        } else if (!roots.length) {
+            vscode.window.showInformationMessage('Todo Tree: Open a Git workspace first.');
+            return;
+        }
+        clearTimeout(rescanTimer);
+        if (session.busy) ripgrep.kill();
+        const job = session.start(scope);
         interrupted = false;
-
-        statusBarIndicator.text = 'Todo-Tree: Scanning...';
-        statusBarIndicator.show();
+        statusBarIndicator.text = '$(sync~spin) Todo Tree';
         statusBarIndicator.command = 'todo-tree.stopScan';
         statusBarIndicator.tooltip = 'Click to interrupt scan';
-
-        searchList = getRootFolders() || [];
-
-        if (searchList.length === 0) {
-            searchWorkspaces(searchList);
+        statusBarIndicator.show();
+        dashboard.refresh();
+        try {
+            let index = new ResultIndex();
+            let message = '';
+            if (scope === 'workspace') {
+                if (config.shouldIgnoreGitSubmodules()) {
+                    const excludes = roots.flatMap((root) => utils.getSubmoduleExcludeGlobs(root));
+                    await context.workspaceState.update('submoduleExcludeGlobs', excludes);
+                }
+                const filterInHost = !vscode.workspace
+                    .getConfiguration('todo-tree.filtering')
+                    .get('passGlobsToRipgrep');
+                for (const root of roots) {
+                    if (!job.current()) return;
+                    const matches = await scanPath(root, false, job.current);
+                    if (!job.current()) return;
+                    const included = new Map<string, boolean>();
+                    for (const match of matches) {
+                        if (filterInHost) {
+                            const key = match.uri.fsPath;
+                            if (!included.has(key)) included.set(key, isIncluded(match.uri));
+                            if (!included.get(key)) continue;
+                        }
+                        index.add(match);
+                    }
+                }
+                // Overlay the latest document versions just before publishing, never an earlier disk version.
+                if (config.scanMode() !== SCAN_MODE_WORKSPACE_ONLY) {
+                    for (const doc of vscode.workspace.textDocuments) {
+                        if (!doc.isClosed && shouldScanDocument(doc)) index.replace(doc.uri, bufferMatches(doc));
+                    }
+                }
+            } else {
+                const result = await gitScanner.scanGitFiles({
+                    roots,
+                    staged: scope === 'staged',
+                    current: job.current,
+                    included: isIncluded,
+                    scanFile: (file) => scanPath(file, true, job.current),
+                    regex: () => utils.getRegexForEditorSearch(true),
+                    maxFileSize: vscode.workspace
+                        .getConfiguration('todo-tree.scanner')
+                        .get<number>('maxFileSize', 1048576),
+                });
+                index = result.index;
+                message = result.count ? 'Git · ' + scope + ' (' + result.count + ')' : 'No ' + scope + ' files found.';
+            }
+            if (!job.commit(index)) return;
+            todoTreeView.message = message;
+            provider.clear(vscode.workspace.workspaceFolders);
+            addResultsToTree();
+            return { scope, elapsedMs: session.elapsedMs };
+        } catch (error) {
+            if (!job.current()) return;
+            session.cancel();
+            updateInformation();
+            dashboard.refresh();
+            const message = error instanceof Error ? error.message : String(error);
+            vscode.window.showErrorMessage('Todo Tree: ' + message);
+            return { error: message };
         }
-
-        if (config.shouldIgnoreGitSubmodules()) {
-            let submoduleExcludeGlobs: string[] = [];
-            searchList.forEach(function (rootPath) {
-                submoduleExcludeGlobs = submoduleExcludeGlobs.concat(utils.getSubmoduleExcludeGlobs(rootPath));
-            });
-            context.workspaceState.update('submoduleExcludeGlobs', submoduleExcludeGlobs);
-        }
-
-        iterateSearchList().finally(refreshOpenFiles).then(addResultsToTree);
     }
 
     function triggerRescan() {
-        clearTimeout(refreshTimeout);
-        refreshTimeout = setTimeout(function () {
-            rebuild();
+        clearTimeout(rescanTimer);
+        rescanTimer = setTimeout(function () {
+            if (session.busy) triggerRescan();
+            else if (!interrupted) void runScan(session.scope);
         }, 1000);
     }
 
@@ -450,8 +429,9 @@ export function activate(context: vscode.ExtensionContext): void {
                     child_process.execFile(
                         'git',
                         ['rev-parse', 'HEAD'],
-                        { cwd: folder.uri.fsPath },
-                        (err, stdout, stderr) => {
+                        { cwd: folder.uri.fsPath, windowsHide: true },
+                        (err, stdout) => {
+                            if (err) return;
                             const gitHead = stdout.toString();
                             if (
                                 lastGitHead[folder.uri.fsPath] !== undefined &&
@@ -475,7 +455,7 @@ export function activate(context: vscode.ExtensionContext): void {
             clearInterval(autoGitRefreshTimer);
         }
 
-        if (timerInterval > 0) {
+        if (timerInterval > 0 && vscode.workspace.isTrusted) {
             debug('Setting automatic Git refresh interval to ' + timerInterval + ' seconds');
             autoGitRefreshTimer = setInterval(checkGitHead, timerInterval * 1000);
         } else {
@@ -510,7 +490,7 @@ export function activate(context: vscode.ExtensionContext): void {
         const excludeGlobs = context.workspaceState.get<string[]>('excludeGlobs') || [];
         const hasSubTags = provider.hasSubTags();
 
-        const buttons = c.get<any>('tree.buttons', {});
+        const buttons = c.get<Record<string, boolean>>('tree.buttons', {});
         const showRevealButton = buttons.reveal === true;
         const showScanModeButton = buttons.scanMode === true;
         const showViewStyleButton = buttons.viewStyle === true;
@@ -575,7 +555,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
     function hideTreeIfEmpty() {
         let children = provider.getChildren();
-        children = children.filter(function (child: any) {
+        children = children.filter(function (child) {
             return child.isStatusNode !== true;
         });
 
@@ -641,142 +621,36 @@ export function activate(context: vscode.ExtensionContext): void {
     }
 
     function scanGitFiles(staged: boolean) {
-        gitScanner.scanGitFiles(
-            {
-                context: context,
-                provider: provider,
-                todoTreeView: todoTreeView,
-                statusBarIndicator: statusBarIndicator,
-                searchList: searchList,
-                getGitRoots: getGitRoots,
-                getRootForFile: getRootForFile,
-                getOptions: getOptions,
-                scannerClient: scannerClient,
-                ripgrep: ripgrep,
-                addMatches: addMatches,
-                addResultsToTree: addResultsToTree,
-                debug: debug,
-                setInterrupted: function (value: boolean) {
-                    interrupted = value;
-                },
-            },
-            staged
+        return runScan(staged ? 'staged' : 'changed');
+    }
+
+    function bufferMatches(document: vscode.TextDocument): SearchResult[] {
+        return scanBuffer(document.uri, document.getText(), utils.getRegexForEditorSearch(true), (line) =>
+            utils.removeLineComments(line, document.fileName)
         );
     }
 
-    function refreshFileWithRust(document: vscode.TextDocument) {
-        const root = getRootForFile(document.fileName);
-        const options = getOptions(root);
-
-        if (scannerClient.enabled(context, options) !== true) {
-            return Promise.reject(new Error('Rust scanner is not available for file refresh'));
-        }
-
-        return scannerClient.scanFile(context, root, document.fileName, options).then(function (matches) {
-            searchResults.remove(document.uri);
-
-            matches.forEach(function (match: any) {
-                match.uri = vscode.Uri.file(match.fsPath);
-                debug(' Match (Rust File): ' + JSON.stringify(match));
-                searchResults.add(match);
-            });
-
-            if (matches.length > 0) {
-                provider.reset(document.uri);
-            } else {
-                provider.remove(null, document.uri);
-            }
-
-            addResultsToTree();
-        });
+    function removeFile(uri: vscode.Uri) {
+        if (session.scope !== 'workspace') return;
+        session.index.replace(uri, []);
+        provider.removeFile(uri);
+        addResultsToTree();
     }
 
     function refreshFile(document: vscode.TextDocument) {
-        if (
-            shouldScanDocument(document) &&
-            scannerClient.enabled(context, getOptions(getRootForFile(document.fileName)))
-        ) {
-            refreshFileWithRust(document).catch(function (e) {
-                debug('Rust file scan failed; falling back to in-memory scan: ' + e.message);
-                refreshFileFromDocument(document);
-            });
-            return;
-        }
-
-        refreshFileFromDocument(document);
-    }
-
-    function refreshFileFromDocument(document: vscode.TextDocument) {
-        function addResult(offset: number, removeLeadingComments: boolean) {
-            const position = document.positionAt(offset);
-            let line = document.lineAt(position.line).text;
-            if (removeLeadingComments === true) {
-                line = utils.removeLineComments(line, document.fileName);
-            }
-
-            return {
-                uri: document.uri,
-                line: position.line + 1,
-                column: position.character + 1,
-                match: line,
-            };
-        }
-
-        let matchesFound = false;
-
-        searchResults.remove(document.uri);
-
-        if (shouldScanDocument(document)) {
-            const extractExtraLines = function (section: string) {
-                result.extraLines.push(addResult(offset, true));
-                offset += section.length + 1;
-            };
-
-            const text = document.getText();
-            const regex = utils.getRegexForEditorSearch(true);
-
-            let match;
-            while ((match = regex.exec(text)) !== null) {
-                while (text[match.index] === '\n' || text[match.index] === '\r') {
-                    match.index++;
-                    match[0] = match[0].substring(1);
-                }
-
-                var offset = match.index;
-                const sections = match[0].split('\n');
-
-                var result: any = addResult(offset, false);
-
-                if (sections.length > 1) {
-                    result.extraLines = [];
-                    offset += sections[0].length + 1;
-                    sections.shift();
-                    sections.map(extractExtraLines);
-                }
-
-                if (!searchResults.contains(result)) {
-                    searchResults.add(result);
-                    matchesFound = true;
-                }
-            }
-        }
-
-        if (matchesFound === true) {
-            provider.reset(document.uri);
-        } else {
-            provider.remove(null, document.uri);
-        }
-
+        session.forget(document.uri.toString());
+        if (document.isClosed || session.scope !== 'workspace' || !shouldScanDocument(document)) return;
+        const matches = bufferMatches(document);
+        session.index.replace(document.uri, matches);
+        provider.removeFile(document.uri, matches.length > 0);
         addResultsToTree();
     }
 
     function refresh() {
-        searchResults.markAsNotAdded();
+        session.index.markAsNotAdded();
 
         provider.clear(vscode.workspace.workspaceFolders);
         provider.rebuild();
-
-        refreshOpenFiles();
 
         addResultsToTree();
         setButtonsAndContext();
@@ -826,8 +700,9 @@ export function activate(context: vscode.ExtensionContext): void {
         context.workspaceState.update('filtered', false);
         context.workspaceState.update('currentFilter', undefined);
         provider.clearTreeFilter();
+        updateInformation();
         refreshTree();
-        dashboard.refresh(context, provider);
+        dashboard.refresh();
     }
 
     function applyTreeFilter(term: string | undefined) {
@@ -836,11 +711,12 @@ export function activate(context: vscode.ExtensionContext): void {
             context.workspaceState.update('filtered', true);
             context.workspaceState.update('currentFilter', currentFilter);
             provider.filter(currentFilter);
+            updateInformation();
             refreshTree();
         } else {
             clearTreeFilter();
         }
-        dashboard.refresh(context, provider);
+        dashboard.refresh();
     }
 
     function addTag(tag: string) {
@@ -902,11 +778,6 @@ export function activate(context: vscode.ExtensionContext): void {
             .update('scanMode', SCAN_MODE_WORKSPACE_ONLY, vscode.ConfigurationTarget.Workspace);
     }
 
-    function dumpFolderFilter() {
-        debug('Folder filter include:' + JSON.stringify(context.workspaceState.get('includeGlobs')));
-        debug('Folder filter exclude:' + JSON.stringify(context.workspaceState.get('excludeGlobs')));
-    }
-
     function checkForMarkdownUpgrade() {
         configMigrator.checkForMarkdownUpgrade({ context: context, debug: debug, addTag: addTag });
     }
@@ -917,7 +788,7 @@ export function activate(context: vscode.ExtensionContext): void {
         }
 
         function showInTree(uri: vscode.Uri) {
-            provider.getElement(uri.fsPath, function (element: any) {
+            provider.getElement(uri.fsPath, function (element) {
                 if (todoTreeView.visible === true) {
                     todoTreeView.reveal(element, { focus: false, select: true });
                 }
@@ -936,8 +807,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
                 if (config.isValidScheme(document.uri) && path.basename(document.fileName) !== 'settings.json') {
                     if (shouldRefreshFile()) {
-                        clearTimeout(fileRefreshTimeout);
-                        fileRefreshTimeout = setTimeout(refreshFile, 500, document);
+                        session.schedule(document.uri.toString(), () => refreshFile(document));
                     }
                 }
             } else {
@@ -986,14 +856,6 @@ export function activate(context: vscode.ExtensionContext): void {
             );
         }
 
-        // We can't do anything if we can't find ripgrep
-        if (!config.ripgrepPath()) {
-            vscode.window.showErrorMessage(
-                "Todo-Tree: Failed to find vscode-ripgrep - please install ripgrep manually and set 'todo-tree.ripgrep' to point to the executable"
-            );
-            return;
-        }
-
         context.subscriptions.push(
             vscode.commands.registerCommand('todo-tree.openUrl', (url) => {
                 debug('Opening ' + url);
@@ -1003,24 +865,28 @@ export function activate(context: vscode.ExtensionContext): void {
 
         context.subscriptions.push(
             vscode.commands.registerCommand('todo-tree.filter', function () {
-                vscode.window.showInputBox({ prompt: 'Filter tree' }).then(function (term) {
-                    applyTreeFilter(term);
-                });
+                vscode.window
+                    .showInputBox({
+                        prompt: 'Filter tree · owner:alice label:api is:overdue -path:test',
+                        value: currentFilter,
+                    })
+                    .then(function (term) {
+                        if (term !== undefined) applyTreeFilter(term);
+                    });
             })
         );
 
         context.subscriptions.push(
             vscode.commands.registerCommand('todo-tree.openDashboard', function () {
-                dashboard.show(context, provider, {
-                    provider: provider,
+                dashboard.show(context, session, {
                     rebuild: rebuild,
                     clearTreeFilter: clearTreeFilter,
                     applyFilter: applyTreeFilter,
                     scanChangedFiles: function () {
-                        scanGitFiles(false);
+                        return scanGitFiles(false);
                     },
                     scanStagedFiles: function () {
-                        scanGitFiles(true);
+                        return scanGitFiles(true);
                     },
                 });
             })
@@ -1028,6 +894,9 @@ export function activate(context: vscode.ExtensionContext): void {
 
         context.subscriptions.push(
             vscode.commands.registerCommand('todo-tree.stopScan', function () {
+                clearTimeout(rescanTimer);
+                session.cancel();
+                dashboard.refresh();
                 ripgrep.kill();
                 scannerClient.kill();
                 statusBarIndicator.text = 'Todo-Tree: Scanning interrupted.';
@@ -1049,7 +918,7 @@ export function activate(context: vscode.ExtensionContext): void {
                 createFolderGlob: utils.createFolderGlob,
                 toGlobArray: utils.toGlobArray,
             })
-            .forEach(function (d: any) {
+            .forEach(function (d) {
                 context.subscriptions.push(d);
             });
 
@@ -1128,40 +997,38 @@ export function activate(context: vscode.ExtensionContext): void {
         agentInterface
             .registerCommands({
                 context: context,
-                getRootFolders: getRootFolders,
+                getRootFolders: getGitRoots,
                 getOptions: getOptions,
                 scannerClient: scannerClient,
                 outputChannel: outputChannel,
             })
-            .forEach(function (d: any) {
+            .forEach(function (d) {
                 context.subscriptions.push(d);
             });
 
         context.subscriptions.push(
             todoTreeView.onDidExpandElement(function (e) {
-                provider.setExpanded((e.element as any).fsPath, true);
+                provider.setExpanded(e.element.fsPath, true);
             })
         );
         context.subscriptions.push(
             todoTreeView.onDidCollapseElement(function (e) {
-                provider.setExpanded((e.element as any).fsPath, false);
+                provider.setExpanded(e.element.fsPath, false);
             })
         );
 
         commands.registerMany(context, [
+            { command: 'todo-tree.queryTasks', handler: (input) => dashboard.queryTasks(session, input) },
+            { command: 'todo-tree.findTask', handler: () => dashboard.findTask(session) },
             { command: 'todo-tree.filterClear', handler: clearTreeFilter },
             { command: 'todo-tree.refresh', handler: rebuild },
             {
                 command: 'todo-tree.scanChangedFilesOnly',
-                handler: function () {
-                    scanGitFiles(false);
-                },
+                handler: () => scanGitFiles(false),
             },
             {
                 command: 'todo-tree.scanStagedFilesOnly',
-                handler: function () {
-                    scanGitFiles(true);
-                },
+                handler: () => scanGitFiles(true),
             },
             { command: 'todo-tree.showFlatView', handler: showFlatView },
             { command: 'todo-tree.showTagsOnlyView', handler: showTagsOnlyView },
@@ -1181,10 +1048,59 @@ export function activate(context: vscode.ExtensionContext): void {
             { command: 'todo-tree.scanWorkspaceOnly', handler: scanWorkspaceOnly },
         ]);
 
+        const onFilesChanged = () => {
+            if (session.elapsedMs === undefined && !session.busy) return;
+            if (!vscode.workspace.getConfiguration('todo-tree.tree').get('autoRefresh', true)) return;
+            if (
+                session.scope === 'workspace' &&
+                [SCAN_MODE_OPEN_FILES, SCAN_MODE_CURRENT_FILE].includes(config.scanMode())
+            )
+                return;
+            if (session.scope !== 'staged') triggerRescan();
+        };
+        // Edits from generators, terminals and other editors do not fire VS Code's document events.
+        // Coalesce bursts into one pass so the scanner still enforces ignore files and workspace globs.
+        const watcher = vscode.workspace.createFileSystemWatcher('**/*');
+        const onDiskChange = (uri: vscode.Uri) => {
+            if (uri.scheme !== 'file' || session.scope === 'staged') return;
+            const relative = vscode.workspace.asRelativePath(uri, false).replace(/\\/g, '/');
+            if (/(^|\/)(\.git|node_modules)(\/|$)/.test(relative)) return;
+            if (
+                config.scanMode() === SCAN_MODE_WORKSPACE_AND_OPEN_FILES &&
+                session.scope === 'workspace' &&
+                vscode.workspace.textDocuments.some((doc) => doc.uri.toString() === uri.toString())
+            )
+                return;
+            onFilesChanged();
+        };
+        context.subscriptions.push(
+            watcher,
+            watcher.onDidCreate(onDiskChange),
+            watcher.onDidChange(onDiskChange),
+            watcher.onDidDelete(onDiskChange),
+            vscode.workspace.onDidCreateFiles(onFilesChanged),
+            vscode.workspace.onDidRenameFiles(onFilesChanged),
+            vscode.workspace.onDidDeleteFiles(onFilesChanged),
+            vscode.workspace.onDidSaveTextDocument((doc) => {
+                if (
+                    doc.uri.scheme === 'file' &&
+                    (session.scope === 'changed' || config.scanMode() === SCAN_MODE_WORKSPACE_ONLY)
+                )
+                    onFilesChanged();
+            }),
+            vscode.workspace.onDidGrantWorkspaceTrust(() => {
+                config.clearCache();
+                resetGitWatcher();
+                void rebuild();
+            })
+        );
         fileWatcher.register(context, {
             config: config,
-            provider: provider,
-            openDocuments: openDocuments,
+            removeFile,
+            forgetFile: (uri) => session.forget(uri.toString()),
+            rebuild: () => {
+                if (session.scope === 'workspace') void rebuild();
+            },
             getSelectedDocument: function () {
                 return selectedDocument;
             },
@@ -1197,7 +1113,6 @@ export function activate(context: vscode.ExtensionContext): void {
             isIncluded: isIncluded,
             updateInformation: updateInformation,
             documentChanged: documentChanged,
-            refreshTree: refreshTree,
             getRootFolders: getRootFolders,
             searchWorkspaces: searchWorkspaces,
         });
@@ -1206,13 +1121,21 @@ export function activate(context: vscode.ExtensionContext): void {
             vscode.workspace.onDidChangeConfiguration(function (e) {
                 if (
                     e.affectsConfiguration('todo-tree') ||
+                    e.affectsConfiguration('search.exclude') ||
                     e.affectsConfiguration('files.exclude') ||
                     e.affectsConfiguration('explorer.compactFolders')
                 ) {
                     config.clearCache();
-                    if (e.affectsConfiguration('todo-tree.regex.regex')) {
-                        return;
-                    }
+                    if (
+                        e.affectsConfiguration('todo-tree.scanner') ||
+                        e.affectsConfiguration('todo-tree.general.rootFolder') ||
+                        e.affectsConfiguration('search.exclude') ||
+                        e.affectsConfiguration('files.exclude') ||
+                        e.affectsConfiguration('todo-tree.filtering') ||
+                        e.affectsConfiguration('todo-tree.regex') ||
+                        e.affectsConfiguration('todo-tree.general.tags')
+                    )
+                        scannerClient.kill();
 
                     if (
                         e.affectsConfiguration('todo-tree.highlights.enabled') ||
@@ -1248,9 +1171,11 @@ export function activate(context: vscode.ExtensionContext): void {
                         e.affectsConfiguration('todo-tree.filtering') ||
                         e.affectsConfiguration('todo-tree.regex') ||
                         e.affectsConfiguration('todo-tree.ripgrep') ||
+                        e.affectsConfiguration('todo-tree.scanner') ||
                         e.affectsConfiguration('todo-tree.tree') ||
                         e.affectsConfiguration('todo-tree.general.rootFolder') ||
                         e.affectsConfiguration('todo-tree.general.tags') ||
+                        e.affectsConfiguration('search.exclude') ||
                         e.affectsConfiguration('files.exclude')
                     ) {
                         rebuild();
@@ -1268,9 +1193,8 @@ export function activate(context: vscode.ExtensionContext): void {
 
         context.subscriptions.push(
             vscode.workspace.onDidChangeWorkspaceFolders(function () {
-                provider.clear(vscode.workspace.workspaceFolders);
-                provider.rebuild();
-                rebuild();
+                scannerClient.kill();
+                void rebuild();
             })
         );
 
@@ -1291,16 +1215,7 @@ export function activate(context: vscode.ExtensionContext): void {
         resetPeriodicRefresh();
 
         if (vscode.workspace.getConfiguration('todo-tree.tree').get<boolean>('scanAtStartup', true) === true) {
-            rebuild();
-
-            const editors = vscode.window.visibleTextEditors;
-            editors.map(function (editor) {
-                if (editor.document && config.isValidScheme(editor.document.uri)) {
-                    openDocuments[editor.document.uri.toString()] = editor.document;
-                }
-                refreshOpenFiles();
-            });
-
+            void rebuild();
             if (vscode.window.activeTextEditor) {
                 documentChanged(vscode.window.activeTextEditor.document);
             }

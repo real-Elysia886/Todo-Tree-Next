@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="{{lang}}">
+    <head>
+        <meta charset="utf-8" />
+        <meta
+            http-equiv="Content-Security-Policy"
+            content="default-src 'none'; style-src {{source}}; script-src 'nonce-{{nonce}}';"
+        />
+        <meta name="viewport" content="width=device-width,initial-scale=1" />
+        <link rel="stylesheet" href="{{css}}" />
+        <title>Todo Tree Next</title>
+    </head>
+    <body>
+        <svg class="sprites" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+            <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 6h5m-5 6h3m-3 6h4m2-5 3 3 6-8" /></symbol>
+            <symbol id="i-git" viewBox="0 0 24 24">
+                <circle cx="6" cy="5" r="2.5" />
+                <circle cx="6" cy="19" r="2.5" />
+                <circle cx="18" cy="6" r="2.5" />
+                <path d="M6 8v8m12-7c0 7-10 2-11 8" />
+            </symbol>
+            <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11A8 8 0 1 0 17 18M20 5v6h-6" /></symbol>
+            <symbol id="i-adjust" viewBox="0 0 24 24">
+                <path d="M3 7h3m5 0h10M3 17h10m5 0h3" />
+                <circle cx="8.5" cy="7" r="2.5" />
+                <circle cx="15.5" cy="17" r="2.5" />
+            </symbol>
+            <symbol id="i-search" viewBox="0 0 24 24">
+                <circle cx="10" cy="10" r="6.5" />
+                <path d="m15 15 6 6" />
+            </symbol>
+            <symbol id="i-star" viewBox="0 0 24 24">
+                <path d="m12 3 2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 18l-5.8 2.9 1.1-6.5-4.7-4.6 6.5-.9z" />
+            </symbol>
+            <symbol id="i-copy" viewBox="0 0 24 24">
+                <rect x="8" y="8" width="12" height="13" rx="2" />
+                <path d="M5 16H4a1 1 0 0 1-1-1V5a2 2 0 0 1 2-2h9q2 0 2 2" />
+            </symbol>
+            <symbol id="i-tree" viewBox="0 0 24 24">
+                <path d="M5 3v15h8M5 7h8" />
+                <rect x="13" y="4" width="7" height="6" rx="1" />
+                <rect x="13" y="15" width="7" height="6" rx="1" />
+            </symbol>
+            <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h12M9 12h12M9 18h12M3 6h.9M3 12h.9M3 18h.9" /></symbol>
+            <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V4c5-4 9 4 15 0v10c-5 4-10-4-15 0" /></symbol>
+            <symbol id="i-clock" viewBox="0 0 24 24">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 6v6l4 2" />
+            </symbol>
+            <symbol id="i-user" viewBox="0 0 24 24">
+                <circle cx="12" cy="7" r="4" />
+                <path d="M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2" />
+            </symbol>
+        </svg>
+        <main>
+            <header>
+                <div class="brand">
+                    <svg class="logo"><use href="#i-check" /></svg>
+                    <div>
+                        <h1>Todo Tree <span>Next</span></h1>
+                        <div id="workspace"></div>
+                    </div>
+                </div>
+                <div class="actions">
+                    <select id="scope">
+                        <option value="workspace" data-t="workspace"></option>
+                        <option value="changed" data-t="changed"></option>
+                        <option value="staged" data-t="staged"></option>
+                    </select>
+                    <button id="refresh" class="icon">
+                        <svg><use href="#i-refresh" /></svg>
+                    </button>
+                    <button id="settings" class="icon" aria-expanded="false" aria-controls="options">
+                        <svg><use href="#i-adjust" /></svg>
+                    </button>
+                    <button class="primary" data-command="review">
+                        <svg><use href="#i-git" /></svg><span data-t="review"></span>
+                    </button>
+                </div>
+            </header>
+            <section id="options" hidden>
+                <label
+                    ><span data-t="engine"></span
+                    ><select id="engine">
+                        <option>auto</option>
+                        <option>rust</option>
+                        <option>ripgrep</option>
+                    </select></label
+                >
+                <label
+                    ><span data-t="mode"></span
+                    ><select id="mode">
+                        <option value="workspace" data-t="mixed"></option>
+                        <option value="workspace only" data-t="only"></option>
+                        <option value="open files" data-t="opened"></option>
+                        <option value="current file" data-t="current"></option></select
+                ></label>
+                <label
+                    ><span data-t="size"></span><input id="size" type="number" min="1" max="2147483647" required
+                /></label>
+                <button id="save" data-t="save"></button>
+            </section>
+            <section id="metrics"></section>
+            <div class="layout">
+                <section id="work">
+                    <div class="toolbar">
+                        <div class="search">
+                            <svg><use href="#i-search" /></svg
+                            ><input
+                                type="search"
+                                maxlength="500"
+                                id="query"
+                                autocomplete="off"
+                                spellcheck="false"
+                            /><button id="pin" class="icon" data-command="pin">
+                                <svg><use href="#i-star" /></svg>
+                            </button>
+                        </div>
+                        <select id="order">
+                            <option value="priority" data-t="priority"></option>
+                            <option value="due" data-t="due"></option>
+                            <option value="file" data-t="file"></option>
+                        </select>
+                    </div>
+                    <div class="listHeader">
+                        <h2 id="results" aria-live="polite"></h2>
+                        <div class="actions">
+                            <button class="flat" id="apply" data-command="apply">
+                                <svg><use href="#i-tree" /></svg><span data-t="apply"></span>
+                            </button>
+                            <button class="flat" id="copy" data-command="copy">
+                                <svg><use href="#i-copy" /></svg><span data-t="copy"></span>
+                            </button>
+                        </div>
+                    </div>
+                    <div id="rows"></div>
+                    <footer>
+                        <span id="range"></span>
+                        <div class="actions"><button id="prev">←</button><button id="next">→</button></div>
+                    </footer>
+                </section>
+                <aside>
+                    <section>
+                        <h2 data-t="byTag"></h2>
+                        <div id="tags"></div>
+                    </section>
+                    <section id="history">
+                        <h2 data-t="trend"></h2>
+                        <div id="trend"></div>
+                    </section>
+                    <section>
+                        <h2 data-t="pinned"></h2>
+                        <div id="pins"></div>
+                    </section>
+                    <details>
+                        <summary data-t="tips"></summary>
+                        <p data-t="tip"></p>
+                        <div id="examples"></div>
+                    </details>
+                </aside>
+            </div>
+        </main>
+        <script nonce="{{nonce}}" src="{{script}}"></script>
+    </body>
+</html>

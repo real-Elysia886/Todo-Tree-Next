@@ -6,7 +6,11 @@ import * as icons from './icons';
 import * as config from './config';
 import * as filterQuery from './filterQuery';
 
-interface TreeNode {
+import type { SearchResult } from './searchResults';
+interface ExportNode {
+    [name: string]: string | ExportNode;
+}
+export interface TreeNode {
     type: string;
     fsPath: string;
     label: string;
@@ -28,11 +32,14 @@ interface TreeNode {
     line?: number;
     column?: number;
     endColumn?: number;
-    uri?: any;
+    uri?: vscode.Uri;
     parent?: TreeNode;
     after?: string;
     before?: string;
     priority?: string;
+    assignee?: string;
+    dueDate?: string;
+    labels?: string[];
     severity?: string;
     text?: string;
     extraLines?: TreeNode[];
@@ -44,21 +51,26 @@ interface TreeNode {
     description?: string;
 }
 
-interface ScanResult {
-    uri: any;
-    match: string;
+interface PathNode extends TreeNode {
+    type: 'path';
+    nodes: TreeNode[];
+}
+interface TaskNode extends TreeNode {
+    type: 'todo';
+    tag: string;
     line: number;
     column: number;
-    extraLines?: any[];
-    expanded?: boolean;
-    scanner?: { priority?: string; severity?: string };
+    endColumn: number;
+    extraLines: TreeNode[];
 }
-
-let workspaceFolders: any;
+interface ScanResult extends SearchResult {
+    expanded?: boolean;
+}
+let workspaceFolders: readonly vscode.WorkspaceFolder[] | undefined;
 let nodes: TreeNode[] = [];
 let currentFilter: string | undefined;
 
-const tagNodeMap = new Map<string, TreeNode>();
+const tagNodeMap = new Map<string, PathNode>();
 const todoNodeSet = new Set<string>();
 
 function tagKey(tag: string, caseSensitive: boolean): string {
@@ -75,64 +87,20 @@ const TODO = 'todo';
 let buildCounter = 1;
 let nodeCounter = 1;
 
-let expandedNodes = {};
+let expandedNodes: Record<string, boolean> = {};
 
 let treeHasSubTags = false;
 
-const isVisible = function (e) {
-    return e.visible === true && e.hidden !== true;
-};
+const isVisible = (node: TreeNode) => node.visible && !node.hidden;
+const isTodoNode = (node: TreeNode): node is TaskNode => node.type === TODO;
+const isPathNode = (node: TreeNode): node is PathNode => node.type === PATH;
 
-const isTodoNode = function (e) {
-    return e.type === TODO;
-};
+type Compare = (a: TreeNode, b: TreeNode) => number;
+function sortFoldersFirst(a: TreeNode, b: TreeNode, same: Compare) {
+    return Number(!!b.isFolder) - Number(!!a.isFolder) || same(a, b);
+}
 
-const isPathNode = function (e) {
-    return e.type === PATH;
-};
-
-const findTagNode = function (node) {
-    if (config.isRegexCaseSensitive()) {
-        return isPathNode(node) && node.tag === this.toString();
-    }
-    return isPathNode(node) && node.tag && node.tag.toLowerCase() === this.toString().toLowerCase();
-};
-
-const findSubTagNode = function (node) {
-    if (config.isRegexCaseSensitive()) {
-        return node.type === PATH && node.subTag === this.toString();
-    }
-    return node.type === PATH && node.subTag && node.subTag.toLowerCase() === this.toString().toLowerCase();
-};
-
-const findExactPath = function (node) {
-    return isPathNode(node) && node.fsPath === this.toString();
-};
-
-const findPathNode = function (node) {
-    return isPathNode(node) && node.pathElement === this.toString();
-};
-
-const findTodoNode = function (node) {
-    return (
-        isTodoNode(node) &&
-        node.label === this.label.toString() &&
-        node.fsPath === this.fsPath &&
-        node.line === this.line
-    );
-};
-
-const sortFoldersFirst = function (a, b, same) {
-    if (a.isFolder === b.isFolder) {
-        return same(a, b);
-    } else {
-        return b.isFolder ? 1 : -1;
-    }
-};
-
-const sortByLineAndColumn = function (a, b) {
-    return a.line > b.line ? 1 : b.line > a.line ? -1 : a.column > b.column ? 1 : -1;
-};
+const sortByLineAndColumn: Compare = (a, b) => (a.line ?? 0) - (b.line ?? 0) || (a.column ?? 0) - (b.column ?? 0);
 
 function rebuildIndices(): void {
     tagNodeMap.clear();
@@ -140,8 +108,8 @@ function rebuildIndices(): void {
     const caseSensitive = config.isRegexCaseSensitive();
     for (let i = 0; i < nodes.length; i++) {
         const node = nodes[i];
-        if (isPathNode(node) && node.tag) {
-            tagNodeMap.set(tagKey(node.tag, caseSensitive), node);
+        if (isPathNode(node)) {
+            if (node.tag) tagNodeMap.set(tagKey(node.tag, caseSensitive), node);
             if (node.subTag) {
                 tagNodeMap.set(tagKey(node.subTag, caseSensitive), node);
             }
@@ -151,13 +119,13 @@ function rebuildIndices(): void {
     }
 }
 
-const sortByFilenameAndLine = function (a, b) {
+const sortByFilenameAndLine: Compare = function (a, b) {
     return sortFoldersFirst(a, b, function (a, b) {
         if (a.isRootTagNode === true && b.isRootTagNode === true) {
             const tags = config.tags();
-            return tags.indexOf(a.tag) > tags.indexOf(b.tag)
+            return tags.indexOf(a.tag ?? '') > tags.indexOf(b.tag ?? '')
                 ? 1
-                : tags.indexOf(b.tag) > tags.indexOf(a.tag)
+                : tags.indexOf(b.tag ?? '') > tags.indexOf(a.tag ?? '')
                   ? -1
                   : sortByLineAndColumn(a, b);
         }
@@ -165,24 +133,24 @@ const sortByFilenameAndLine = function (a, b) {
     });
 };
 
-const sortTagsOnlyViewByLabel = function (a, b) {
+const sortTagsOnlyViewByLabel: Compare = function (a, b) {
     return sortFoldersFirst(a, b, function (a, b) {
         return a.label > b.label ? 1 : b.label > a.label ? -1 : sortByLineAndColumn(a, b);
     });
 };
 
-const sortTagsOnlyViewByTagOrder = function (a, b) {
+const sortTagsOnlyViewByTagOrder: Compare = function (a, b) {
     return sortFoldersFirst(a, b, function (a, b) {
         const tags = config.tags();
-        const indexA = tags.indexOf(a.tag);
-        const indexB = tags.indexOf(b.tag);
+        const indexA = tags.indexOf(a.tag ?? '');
+        const indexB = tags.indexOf(b.tag ?? '');
         return indexA > indexB ? 1 : indexB > indexA ? -1 : sortByFilenameAndLine(a, b);
     });
 };
 
-function createWorkspaceRootNode(folder) {
+function createWorkspaceRootNode(folder: vscode.WorkspaceFolder): PathNode {
     const id = buildCounter * 1000000 + nodeCounter++;
-    const node = {
+    const node: PathNode = {
         isWorkspaceNode: true,
         type: PATH,
         label: folder.uri.scheme === 'file' ? folder.name : folder.uri.authority,
@@ -195,7 +163,7 @@ function createWorkspaceRootNode(folder) {
     return node;
 }
 
-function createPathNode(folder: any, pathElements: any[], isFolder: any, subTag?: any) {
+function createPathNode(folder: string, pathElements: string[], isFolder: boolean, subTag?: string): PathNode {
     const id = buildCounter * 1000000 + nodeCounter++;
     const fsPath = pathElements.length > 0 ? path.join(folder, pathElements.join(path.sep)) : folder;
 
@@ -212,7 +180,7 @@ function createPathNode(folder: any, pathElements: any[], isFolder: any, subTag?
     };
 }
 
-function createFlatNode(fsPath, rootNode) {
+function createFlatNode(fsPath: string, rootNode?: PathNode): PathNode {
     const id = buildCounter * 1000000 + nodeCounter++;
     const pathLabel = path.dirname(rootNode === undefined ? fsPath : path.relative(rootNode.fsPath, fsPath));
 
@@ -227,7 +195,7 @@ function createFlatNode(fsPath, rootNode) {
     };
 }
 
-function createTagNode(fsPath, tag) {
+function createTagNode(fsPath: string, tag: string): PathNode {
     const id = buildCounter * 1000000 + nodeCounter++;
 
     return {
@@ -242,7 +210,7 @@ function createTagNode(fsPath, tag) {
     };
 }
 
-function createSubTagNode(subTag) {
+function createSubTagNode(subTag: string): PathNode {
     const id = buildCounter * 1000000 + nodeCounter++;
 
     return {
@@ -258,7 +226,7 @@ function createSubTagNode(subTag) {
     };
 }
 
-function createTodoNode(result: any): any {
+function createTodoNode(result: ScanResult): TaskNode {
     const id = buildCounter * 1000000 + nodeCounter++;
     let joined = result.match.substr(result.column - 1);
     if (result.extraLines) {
@@ -278,22 +246,26 @@ function createTodoNode(result: any): any {
         }
     }
 
+    const metadata = result.scanner || filterQuery.metadataOf(text);
     const tagGroup = config.tagGroup(extracted.tag);
 
-    const todo = {
+    const todo: TaskNode = {
         type: TODO,
         fsPath: result.uri.fsPath,
-        uri: result.uri,
+        uri: result.staged?.uri ?? result.uri,
         label: label,
         tag: tagGroup ? tagGroup : extracted.tag,
         subTag: extracted.subTag,
         actualTag: extracted.tag,
         line: result.line - 1,
         column: result.column,
-        endColumn: result.column + result.match.length,
+        endColumn: result.match.length + 1,
         after: extracted.after ? extracted.after.trim() : '',
         before: extracted.before ? extracted.before.trim() : '',
-        priority: result.scanner && result.scanner.priority ? result.scanner.priority : extractPriority(text),
+        priority: metadata.priority,
+        assignee: metadata.assignee,
+        dueDate: metadata.dueDate,
+        labels: metadata.labels,
         severity: result.scanner && result.scanner.severity ? result.scanner.severity : 'normal',
         id: id,
         visible: true,
@@ -304,8 +276,7 @@ function createTodoNode(result: any): any {
         const commentsRemoved = text.split('\n');
         commentsRemoved.shift();
         result.extraLines.map(function (extraLine, index) {
-            extraLine.match = commentsRemoved[index];
-            extraLine.uri = result.uri;
+            extraLine = { ...extraLine, match: commentsRemoved[index], staged: result.staged };
             if (extraLine.match) {
                 const extraLineMatch = extraLine.match.trim();
                 if (extraLineMatch && extraLineMatch !== todo.tag) {
@@ -320,107 +291,73 @@ function createTodoNode(result: any): any {
     return todo;
 }
 
-export function locateWorkspaceNode(filename: string): any {
-    let result;
-    nodes.map(function (node) {
-        const workspacePath = node.fsPath + (node.fsPath.indexOf(path.sep) === node.fsPath.length - 1 ? '' : path.sep);
-        if (node.isWorkspaceNode && (filename === node.fsPath || filename.indexOf(workspacePath) === 0)) {
-            result = node;
-        }
-    });
-    return result;
+export function locateWorkspaceNode(filename: string): PathNode | undefined {
+    // Prefer the closest workspace folder when roots are nested.
+    let best: PathNode | undefined;
+    for (const node of nodes) {
+        if (!isPathNode(node) || !node.isWorkspaceNode || (best && best.fsPath.length >= node.fsPath.length)) continue;
+        const relative = path.relative(node.fsPath, filename);
+        if (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)) best = node;
+    }
+    return best;
 }
 
-function locateFlatChildNode(rootNode: any, result: any, tag: any, subTag: any) {
-    let parentNodes = rootNode === undefined ? nodes : rootNode.nodes;
-    let parentNode;
+function findOrCreate(siblings: TreeNode[], matches: (node: PathNode) => boolean, create: () => PathNode) {
+    const existing = siblings.find((node): node is PathNode => isPathNode(node) && matches(node));
+    if (existing) return existing;
+    const child = create();
+    siblings.push(child);
+    return child;
+}
 
-    if (config.shouldGroupByTag() && tag) {
-        const tagPath = tag;
-        parentNode = parentNodes.find(findTagNode, tagPath);
-        if (parentNode === undefined) {
-            parentNode = createPathNode(rootNode ? rootNode.fsPath : JSON.stringify(result), [tagPath], subTag);
-            parentNode.tag = tagPath;
-            parentNode.isRootTagNode = true;
-            parentNodes.push(parentNode);
+function groupedChildren(root: PathNode | undefined, tag: string, subTag?: string) {
+    const siblings = root?.nodes ?? nodes;
+    const field =
+        config.shouldGroupByTag() && tag ? 'tag' : config.shouldGroupBySubTag() && subTag ? 'subTag' : undefined;
+    const label = field === 'tag' ? tag : subTag;
+    if (!field || !label) return siblings;
+    const sensitive = config.isRegexCaseSensitive();
+    const key = tagKey(label, sensitive);
+    return findOrCreate(
+        siblings,
+        (node) => tagKey(node[field] ?? '', sensitive) === key,
+        () => {
+            const group = createPathNode(root?.fsPath ?? '', [label], true, subTag);
+            group[field] = label;
+            group.isRootTagNode = true;
+            return group;
         }
-        parentNodes = parentNode.nodes;
-    } else if (config.shouldGroupBySubTag() && subTag) {
-        const subTagPath = subTag;
-        parentNode = parentNodes.find(findSubTagNode, subTagPath);
-        if (parentNode === undefined) {
-            parentNode = createPathNode(rootNode ? rootNode.fsPath : JSON.stringify(result), [subTagPath], subTag);
-            parentNode.subTag = subTagPath;
-            parentNodes.push(parentNode);
-        }
-        parentNodes = parentNode.nodes;
-    }
+    ).nodes;
+}
 
+function locateFlatChildNode(root: PathNode | undefined, result: ScanResult, tag: string, subTag?: string) {
+    const siblings = groupedChildren(root, tag, subTag);
     const fullPath =
         result.uri.scheme === 'file' ? result.uri.fsPath : path.join(result.uri.authority, result.uri.fsPath);
-    const nodePath = subTag ? path.join(fullPath, subTag) : fullPath;
-    let childNode = parentNodes.find(findExactPath, nodePath);
-    if (childNode === undefined) {
-        childNode = createFlatNode(nodePath, rootNode);
-        parentNodes.push(childNode);
-    }
-
-    return childNode;
+    const key = subTag ? path.join(fullPath, subTag) : fullPath;
+    return findOrCreate(
+        siblings,
+        (node) => node.fsPath === key,
+        () => createFlatNode(key, root)
+    );
 }
 
-function locateTreeChildNode(rootNode: any, pathElements: any[], tag: any, subTag: any) {
-    let childNode;
-
-    let parentNodes = rootNode.nodes;
-    let parentNode;
-
-    if (config.shouldGroupByTag() && tag) {
-        parentNode = parentNodes.find(findTagNode, tag);
-        if (parentNode === undefined) {
-            const tagPathList = [];
-            if (subTag) {
-                tagPathList.push(subTag);
-            }
-            tagPathList.push(tag);
-            parentNode = createPathNode(rootNode ? rootNode.fsPath : JSON.stringify(rootNode), tagPathList, subTag);
-            parentNode.isRootTagNode = true;
-            parentNode.tag = tag;
-            parentNodes.push(parentNode);
-        }
-        parentNodes = parentNode.nodes;
-    } else if (config.shouldGroupBySubTag() && subTag) {
-        parentNode = parentNodes.find(findSubTagNode, subTag);
-        if (parentNode === undefined) {
-            const subTagPathList: any[] = [];
-            subTagPathList.push(subTag);
-            parentNode = createPathNode(rootNode ? rootNode.fsPath : JSON.stringify(rootNode), subTagPathList, subTag);
-            parentNode.subTag = subTag;
-            parentNodes.push(parentNode);
-        }
-        parentNodes = parentNode.nodes;
+function locateTreeChildNode(root: PathNode, elements: string[], tag: string, subTag?: string) {
+    let siblings = groupedChildren(root, tag, subTag);
+    let child = root;
+    for (const [level, element] of elements.entries()) {
+        child = findOrCreate(
+            siblings,
+            (node) => node.pathElement === element,
+            () => createPathNode(root.fsPath, elements.slice(0, level + 1), level < elements.length - 1, subTag)
+        );
+        siblings = child.nodes;
     }
-
-    pathElements.map(function (element, level) {
-        childNode = parentNodes.find(findPathNode, element);
-        if (childNode === undefined) {
-            childNode = createPathNode(
-                rootNode.fsPath,
-                pathElements.slice(0, level + 1),
-                level < pathElements.length - 1,
-                subTag
-            );
-            parentNodes.push(childNode);
-            parentNodes = childNode.nodes;
-        } else {
-            parentNodes = childNode.nodes;
-        }
-    });
-
-    return childNode;
+    return child;
 }
 
-function countTags(child: any, tagCounts: Record<string, number>, forStatusBar: boolean, fileFilter?: string) {
-    function countTag(node) {
+function countTags(child: TreeNode, tagCounts: Record<string, number>, forStatusBar: boolean, fileFilter?: string) {
+    function countTag(node: TreeNode) {
         if (isTodoNode(node)) {
             const tag = node.tag ? node.tag : 'TODO';
             if (isVisible(node) && (!fileFilter || fileFilter === node.fsPath)) {
@@ -452,7 +389,7 @@ function countTags(child: any, tagCounts: Record<string, number>, forStatusBar: 
 }
 
 function countChildTags(
-    children: any[],
+    children: TreeNode[],
     tagCounts: Record<string, number>,
     forStatusBar: boolean,
     fileFilter?: string
@@ -472,14 +409,18 @@ function addWorkspaceFolders() {
 }
 
 export class TreeNodeProvider {
-    _context: any;
+    _context: vscode.ExtensionContext;
     _debug: (text: string) => void;
     onTreeRefreshed: (() => void) | undefined;
-    _onDidChangeTreeData: any;
-    onDidChangeTreeData: any;
+    _onDidChangeTreeData: vscode.EventEmitter<TreeNode | undefined | void>;
+    onDidChangeTreeData: vscode.Event<TreeNode | undefined | void>;
     nodesToGet: number;
 
-    constructor(_context: any, debug: (text: string) => void, onTreeRefreshed: (() => void) | undefined) {
+    constructor(
+        _context: vscode.ExtensionContext,
+        debug: (text: string) => void,
+        onTreeRefreshed: (() => void) | undefined
+    ) {
         this._context = _context;
         this._debug = debug;
         this.onTreeRefreshed = onTreeRefreshed;
@@ -493,9 +434,13 @@ export class TreeNodeProvider {
         expandedNodes = _context.workspaceState.get('expandedNodes', {});
     }
 
-    getChildren(node?: TreeNode): any {
+    dispose() {
+        this._onDidChangeTreeData.dispose();
+    }
+
+    getChildren(node?: TreeNode): TreeNode[] {
         if (node === undefined) {
-            let result = [];
+            let result: TreeNode[] = [];
 
             const availableNodes = nodes.filter(function (node) {
                 return node.nodes === undefined || node.nodes.length > 0;
@@ -507,7 +452,15 @@ export class TreeNodeProvider {
                 this.nodesToGet = result.length;
             }
 
-            const filterStatusNode: any = { label: '', notExported: true, isStatusNode: true };
+            const filterStatusNode: TreeNode = {
+                id: -1,
+                type: 'status',
+                visible: true,
+                fsPath: '',
+                label: '',
+                notExported: true,
+                isStatusNode: true,
+            };
             const includeGlobs = utils.toGlobArray(this._context.workspaceState.get('includeGlobs'));
             const excludeGlobs = utils.toGlobArray(this._context.workspaceState.get('excludeGlobs'));
             let totalFilters = includeGlobs.length + excludeGlobs.length;
@@ -552,7 +505,11 @@ export class TreeNodeProvider {
                 if (scanMode === 'workspace') {
                     scanMode += ' and open files';
                 }
-                const scanModeNode = {
+                const scanModeNode: TreeNode = {
+                    id: -2,
+                    type: 'status',
+                    visible: true,
+                    fsPath: '',
                     label: 'Scan mode: ' + scanMode,
                     notExported: true,
                     isStatusNode: true,
@@ -561,9 +518,9 @@ export class TreeNodeProvider {
                 result.unshift(scanModeNode);
             }
 
-            const compacted = [];
+            const compacted: TreeNode[] = [];
             result.map(function (child) {
-                if (child.isRootTagNode === true && child.nodes.length === 1) {
+                if (child.isRootTagNode === true && child.nodes?.length === 1) {
                     compacted.push(child.nodes[0]);
                 } else {
                     compacted.push(child);
@@ -590,54 +547,40 @@ export class TreeNodeProvider {
         } else if (isTodoNode(node)) {
             if (node.extraLines && node.extraLines.length > 0) {
                 return node.extraLines.filter(isVisible);
-            } else {
-                return node.text;
             }
         }
+        return [];
     }
 
     getParent(node: TreeNode): TreeNode | undefined {
         return node.parent;
     }
 
-    getTreeItem(node: TreeNode): any {
-        let treeItem;
-        try {
-            treeItem = new vscode.TreeItem(node.label + (node.pathLabel ? ' ' + node.pathLabel : ''));
-        } catch (e) {
-            console.log('Failed to create tree item: ' + e);
-        }
-
-        treeItem.id = node.id;
-        treeItem.fsPath = node.fsPath;
+    getTreeItem(node: TreeNode): vscode.TreeItem {
+        const treeItem = new vscode.TreeItem(node.label + (node.pathLabel ? ' ' + node.pathLabel : ''));
+        treeItem.id = String(node.id);
 
         treeItem.collapsibleState = vscode.TreeItemCollapsibleState.None;
 
         if (node.fsPath) {
-            treeItem.node = node;
             if (config.showBadges() && !node.tag && !node.subTag) {
                 treeItem.resourceUri = vscode.Uri.file(node.fsPath);
             }
 
-            if (isTodoNode(treeItem.node)) {
-                treeItem.tooltip = config.tooltipFormat();
+            if (isTodoNode(node)) {
                 treeItem.tooltip = utils.formatLabel(config.tooltipFormat(), node);
             } else {
-                treeItem.tooltip = treeItem.fsPath;
+                treeItem.tooltip = node.fsPath;
             }
 
             if (isPathNode(node)) {
                 if (config.shouldCompactFolders() && node.tag === undefined) {
-                    let onlyChild = node.nodes.filter(isPathNode).length === 1 ? node.nodes[0] : undefined;
-                    let onlyChildParent = node;
-                    while (
-                        onlyChild &&
-                        onlyChild.nodes.filter(isPathNode).length > 0 &&
-                        onlyChildParent.nodes.filter(isPathNode).length === 1
-                    ) {
-                        treeItem.label += '/' + onlyChild.label;
-                        onlyChildParent = onlyChild;
-                        onlyChild = onlyChild.nodes[0];
+                    let parent = node;
+                    while (parent.nodes.length === 1) {
+                        const child: TreeNode = parent.nodes[0];
+                        if (!isPathNode(child) || !child.isFolder || !child.nodes.length) break;
+                        treeItem.label += '/' + child.label;
+                        parent = child;
                     }
                 }
 
@@ -672,6 +615,7 @@ export class TreeNodeProvider {
                     if (url.trim() !== '') {
                         url = utils.formatLabel(url, node);
                         treeItem.command = {
+                            title: 'Open link',
                             command: 'todo-tree.openUrl',
                             arguments: [url],
                         };
@@ -714,6 +658,7 @@ export class TreeNodeProvider {
                 }
 
                 treeItem.command = {
+                    title: 'Open task',
                     command: 'todo-tree.revealInFile',
                     arguments: [node.uri ? node.uri : vscode.Uri.file(node.fsPath), { selection: todoSelection }],
                 };
@@ -722,7 +667,7 @@ export class TreeNodeProvider {
             treeItem.description = node.label;
             treeItem.label = '';
             treeItem.tooltip = node.tooltip;
-            treeItem.iconPath = new vscode.ThemeIcon(node.icon);
+            treeItem.iconPath = new vscode.ThemeIcon(node.icon ?? 'info');
         }
 
         if (config.shouldShowCounts() && isPathNode(node)) {
@@ -761,7 +706,7 @@ export class TreeNodeProvider {
         return treeItem;
     }
 
-    clear(folders: any): void {
+    clear(folders: readonly vscode.WorkspaceFolder[] | undefined): void {
         nodes = [];
         tagNodeMap.clear();
         todoNodeSet.clear();
@@ -783,24 +728,25 @@ export class TreeNodeProvider {
         this._onDidChangeTreeData.fire();
     }
 
-    filter(text: string | undefined, children?: TreeNode[]): void {
-        const matcher = filterQuery.createMatcher(text, config.showFilterCaseSensitive());
-
+    filter(
+        text: string | undefined,
+        children?: TreeNode[],
+        matcher = filterQuery.createMatcher(text, config.showFilterCaseSensitive())
+    ): void {
         if (children === undefined) {
             currentFilter = text;
             children = nodes;
         }
         children.forEach((child) => {
             if (child.type === TODO) {
-                const match = matcher(child);
-                child.visible = !text || match;
+                child.visible = !text || matcher(child);
             }
 
             if (child.nodes !== undefined) {
-                this.filter(text, child.nodes);
+                this.filter(text, child.nodes, matcher);
             }
             if (child.extraLines !== undefined) {
-                this.filter(text, child.extraLines);
+                this.filter(text, child.extraLines, matcher);
             }
             if ((child.nodes && child.nodes.length > 0) || (child.extraLines && child.extraLines.length > 0)) {
                 const visibleNodes = child.nodes ? child.nodes.filter(isVisible).length : 0;
@@ -816,7 +762,7 @@ export class TreeNodeProvider {
         if (children === undefined) {
             children = nodes;
         }
-        children.forEach(function (child) {
+        children.forEach((child) => {
             child.visible = true;
             if (child.nodes !== undefined) {
                 this.clearTreeFilter(child.nodes);
@@ -841,7 +787,7 @@ export class TreeNodeProvider {
         if (config.shouldHideFromTree(todoNode.tag ? todoNode.tag : todoNode.label)) {
             todoNode.hidden = true;
         }
-        let childNode;
+        let childNode: PathNode | undefined;
 
         const tagPath = todoNode.subTag ? todoNode.tag + ' (' + todoNode.subTag + ')' : todoNode.tag;
         const caseSensitive = config.isRegexCaseSensitive();
@@ -881,7 +827,7 @@ export class TreeNodeProvider {
             childNode = locateFlatChildNode(rootNode, result, todoNode.tag, todoNode.subTag);
         } else if (rootNode) {
             const relativePath = path.relative(rootNode.fsPath, fullPath);
-            let pathElements = [];
+            let pathElements: string[] = [];
             if (relativePath !== '') {
                 pathElements = relativePath.split(path.sep);
             }
@@ -894,14 +840,9 @@ export class TreeNodeProvider {
         }
 
         if (childNode) {
-            // needed?
-            if (childNode.nodes === undefined) {
-                childNode.nodes = [];
-            }
-
             childNode.expanded = result.expanded;
 
-            if (childNode.nodes.find(findTodoNode, todoNode) === undefined) {
+            if (!childNode.nodes.some((node) => isTodoNode(node) && todoKey(node) === todoKey(todoNode))) {
                 todoNode.parent = childNode;
                 childNode.nodes.push(todoNode);
                 childNode.showCount = true;
@@ -909,106 +850,31 @@ export class TreeNodeProvider {
         }
     }
 
-    reset(uri: any, children?: TreeNode[]): void {
+    // Prune in one post-order traversal, preserving siblings even inside grouped views.
+    removeFile(uri: vscode.Uri, keepExpansion = false) {
         const fullPath = uri.scheme === 'file' ? uri.fsPath : path.join(uri.authority, uri.fsPath);
-
-        const root = children === undefined;
-        if (children === undefined) {
-            children = nodes;
-        }
-        children = children.filter(function (child) {
-            let keep = true;
-            if (child.nodes !== undefined) {
-                this.reset(uri, child.nodes);
+        let changed = false;
+        const keep = (node: TreeNode): boolean => {
+            if (isTodoNode(node)) return node.fsPath !== fullPath;
+            if (!isPathNode(node)) return true;
+            node.nodes = node.nodes.filter(keep);
+            if (node.isWorkspaceNode || node.nodes.length > 0) return true;
+            if (!keepExpansion && Object.hasOwn(expandedNodes, node.fsPath)) {
+                delete expandedNodes[node.fsPath];
+                changed = true;
             }
-            if (child.type === TODO && !child.tag && child.fsPath === fullPath) // no tag (e.g. markdown)
-            {
-                keep = false;
-            } else if (
-                child.type === TODO &&
-                child.parent === undefined &&
-                child.fsPath === fullPath
-            ) // top level todo node
-            {
-                keep = false;
-            } else if (child.fsPath === fullPath || child.isRootTagNode) {
-                if (config.shouldShowTagsOnly()) {
-                    if (child.nodes) {
-                        child.nodes = child.nodes.filter(function (node) {
-                            return isTodoNode(node) && node.fsPath !== fullPath;
-                        });
-                    }
-                } else {
-                    child.nodes = [];
-                }
-            }
-            return keep;
-        }, this);
-
-        if (root) {
-            nodes = children;
-            rebuildIndices();
-        }
-    }
-
-    remove(callback: ((fsPath: string) => void) | null, uri: any, children?: TreeNode[]): TreeNode[] {
-        const fullPath = uri.scheme === 'file' ? uri.fsPath : path.join(uri.authority, uri.fsPath);
-
-        function removeNodesByFilename(children, me) {
-            return children.filter(function (child) {
-                if (child.nodes !== undefined) {
-                    child.nodes = me.remove(callback, uri, child.nodes);
-                }
-                const shouldRemove = child.fsPath === fullPath;
-                if (shouldRemove) {
-                    delete expandedNodes[child.fsPath];
-                    me._context.workspaceState.update('expandedNodes', expandedNodes);
-                    if (callback) {
-                        callback(child.fsPath);
-                    }
-                }
-                return shouldRemove === false;
-            }, me);
-        }
-
-        function removeEmptyNodes(children, me) {
-            return children.filter(function (child) {
-                if (child.nodes !== undefined) {
-                    child.nodes = me.remove(callback, uri, child.nodes);
-                }
-                const shouldRemove = child.nodes && child.nodes.length === 0 && child.isWorkspaceNode !== true;
-                if (shouldRemove) {
-                    delete expandedNodes[child.fsPath];
-                    me._context.workspaceState.update('expandedNodes', expandedNodes);
-                    if (callback) {
-                        callback(child.fsPath);
-                    }
-                }
-                return shouldRemove !== true;
-            }, me);
-        }
-
-        const root = children === undefined;
-        if (children === undefined) {
-            children = nodes;
-        }
-
-        children = removeNodesByFilename(children, this);
-        children = removeEmptyNodes(children, this);
-
-        if (root) {
-            nodes = children;
-            rebuildIndices();
-        }
-
-        return children;
+            return false;
+        };
+        nodes = nodes.filter(keep);
+        if (changed) void this._context.workspaceState.update('expandedNodes', expandedNodes);
+        rebuildIndices();
     }
 
     getElement(filename: string, found: (node: TreeNode) => void, children?: TreeNode[]): void {
         if (children === undefined) {
             children = nodes;
         }
-        children.forEach(function (child) {
+        children.forEach((child) => {
             if (child.fsPath === filename) {
                 found(child);
             } else if (child.nodes !== undefined) {
@@ -1037,12 +903,11 @@ export class TreeNodeProvider {
         return countChildTags(nodes, tagCounts, false);
     }
 
-    exportChildren(parent: any, children: any[]): any {
-        children.forEach(function (child) {
-            if (child.type === PATH) {
-                parent[child.label] = {};
-                this.exportChildren(parent[child.label], this.getChildren(child));
-            } else if (!child.notExported) {
+    exportChildren(parent: ExportNode, children: TreeNode[]): ExportNode {
+        children.forEach((child) => {
+            if (isPathNode(child)) {
+                parent[child.label] = this.exportChildren(Object.create(null), this.getChildren(child));
+            } else if (isTodoNode(child) && !child.notExported) {
                 const format = config.labelFormat();
                 let itemLabel = 'line ' + (child.line + 1);
                 if (config.shouldShowTagsOnly() === true) {
@@ -1058,7 +923,7 @@ export class TreeNodeProvider {
     }
 
     exportTree() {
-        let exported = {};
+        let exported: ExportNode = Object.create(null);
         const children = this.getChildren();
         exported = this.exportChildren(exported, children);
         return exported;
@@ -1084,7 +949,7 @@ export class TreeNodeProvider {
             if (children === undefined) {
                 children = nodes;
             }
-            children.forEach(function (child) {
+            children.forEach((child) => {
                 if (child.nodes !== undefined) {
                     this.sort(child.nodes);
                 }
@@ -1101,19 +966,4 @@ export class TreeNodeProvider {
             }
         }
     }
-}
-
-function extractPriority(text) {
-    const upper = String(text || '').toUpperCase();
-    const match = upper.match(/\bP[0-3]\b/);
-    if (match) {
-        return match[0];
-    }
-    if (upper.indexOf('TODO!') !== -1) {
-        return 'P0';
-    }
-    if (upper.indexOf('TODO?') !== -1) {
-        return 'P2';
-    }
-    return 'none';
 }

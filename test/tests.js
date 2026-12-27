@@ -239,7 +239,10 @@ QUnit.test('utils.getRegexSource returns the regex source and escapes backslashe
     testConfig.tagList = ['\\TWO', 'ONE\\'];
     utils.init(testConfig);
 
-    assert.equal(utils.getRegexSource(), '(\\\\\\TWO|ONE\\\\\\)');
+    const regex = new RegExp(utils.getRegexSource());
+    assert.true(regex.test('\\TWO'));
+    assert.true(regex.test('ONE\\'));
+    assert.false(regex.test('ONE'));
 });
 
 QUnit.test(
@@ -579,19 +582,45 @@ QUnit.test('utils.isCodicon', function (assert) {
     assert.equal(utils.isCodicon('beaker'), false);
 });
 
-QUnit.test('searchResults can be added and removed', function (assert) {
-    searchResults.add({ uri: 'uri' });
-    assert.equal(searchResults.count(), 1);
-    searchResults.remove('uri');
-    assert.equal(searchResults.count(), 0);
+QUnit.test('index replaces a file by URI value and clears its tree delta', (assert) => {
+    const index = new searchResults.ResultIndex();
+    const uri = () => ({ toString: () => 'file:///test.md', fsPath: 'test.md' });
+    const match = { uri: uri(), line: 1, column: 1, match: '- [x] work' };
+    index.add(match);
+    const replacement = { ...match, uri: uri() };
+    index.add(replacement);
+    assert.deepEqual([...index.values()], [replacement]);
+    assert.ok(index.containsMarkdown());
+    const added = [];
+    const tree = { add: (m) => added.push(m) };
+    index.addToTree(tree);
+    index.addToTree(tree);
+    assert.equal(added.length, 1);
+    index.markAsNotAdded();
+    index.addToTree(tree);
+    assert.equal(added.length, 2);
+    index.replace(uri(), []);
+    assert.deepEqual([...index.values()], []);
+    assert.notOk(index.containsMarkdown());
 });
 
-QUnit.test('searchResults can be cleared', function (assert) {
-    searchResults.add({ uri: 'uri1' });
-    searchResults.add({ uri: 'uri2' });
-    assert.equal(searchResults.count(), 2);
-    searchResults.clear();
-    assert.equal(searchResults.count(), 0);
+QUnit.test('an empty snapshot clears old results, cancellation and late scans cannot', (assert) => {
+    const session = new searchResults.ScanSession();
+    const first = session.start('workspace');
+    const latest = session.start('staged');
+    const index = new searchResults.ResultIndex();
+    index.add({ uri: 'a', line: 2, column: 1 });
+    assert.true(latest.commit(index));
+    assert.false(first.commit(new searchResults.ResultIndex()));
+    assert.strictEqual(session.index, index);
+    assert.strictEqual(session.scope, 'staged');
+    const stopped = session.start('changed');
+    session.cancel();
+    assert.false(stopped.commit(new searchResults.ResultIndex()));
+    assert.strictEqual(session.index, index);
+    assert.notOk(session.busy);
+    assert.true(session.start('workspace').commit(new searchResults.ResultIndex()));
+    assert.deepEqual([...session.index.values()], []);
 });
 
 QUnit.test('filterQuery matches plain terms', function (assert) {
@@ -645,7 +674,7 @@ QUnit.test('gitFiles parses porcelain status', function (assert) {
 });
 
 QUnit.test('gitFiles parses porcelain rename target', function (assert) {
-    var entries = gitFiles.parseStatus('R  old.js\0new.js\0');
+    var entries = gitFiles.parseStatus('R  new.js\0old.js\0');
 
     assert.equal(entries.length, 1);
     assert.equal(entries[0].indexStatus, 'R');
@@ -653,7 +682,7 @@ QUnit.test('gitFiles parses porcelain rename target', function (assert) {
 });
 
 QUnit.test('gitFiles parses copy status', function (assert) {
-    var entries = gitFiles.parseStatus('C  src.js\0dest.js\0');
+    var entries = gitFiles.parseStatus('C  dest.js\0src.js\0');
     assert.equal(entries.length, 1);
     assert.equal(entries[0].indexStatus, 'C');
     assert.equal(entries[0].file, 'dest.js');

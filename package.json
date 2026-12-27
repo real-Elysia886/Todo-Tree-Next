@@ -1,7 +1,7 @@
 {
   "name": "elysia-todo-tree",
-  "displayName": "Todo Tree_Next",
-  "description": "Modern TODO/FIXME scanner with Rust core - fast, incremental, with smart filtering, Git insight, and agent-ready TODO data",
+  "displayName": "Todo Tree Next",
+  "description": "Find and triage TODOs in VS Code. Search by owner, label or deadline, review staged changes and export Git debt reports.",
   "keywords": [
     "todo",
     "fixme",
@@ -10,7 +10,7 @@
     "scanner",
     "multi-root ready"
   ],
-  "version": "1.1.1",
+  "version": "1.2.0",
   "license": "MIT",
   "icon": "resources/todo-tree.png",
   "publisher": "real-Elysia886",
@@ -25,29 +25,40 @@
     "test": "qunit",
     "test:coverage": "c8 qunit",
     "test:coverage:report": "c8 qunit && c8 report --reporter=html",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && npm run typecheck:webview",
     "typecheck:strict": "tsc --noEmit -p tsconfig.strict.json",
-    "lint": "eslint src/**/*.ts --fix",
-    "lint:check": "eslint src/**/*.ts",
-    "format": "prettier --write src/**/*.ts",
-    "format:check": "prettier --check src/**/*.ts",
-    "scanner:build": "cargo build --manifest-path scanner/Cargo.toml --release && node ./copyScanner.js",
+    "lint": "eslint \"src/**/*.ts\" \"core/**/*.ts\" \"webview/**/*.ts\" --fix \"mcp/src/**/*.ts\" \"scripts/preview.ts\"",
+    "lint:check": "eslint \"src/**/*.ts\" \"core/**/*.ts\" \"webview/**/*.ts\" \"mcp/src/**/*.ts\" \"scripts/preview.ts\" --max-warnings 0",
+    "format": "prettier --write \"src/**/*.ts\" \"core/**/*.ts\" \"webview/**/*.ts\" \"mcp/src/**/*.ts\" \"scripts/preview.ts\"",
+    "format:check": "prettier --check \"src/**/*.ts\" \"core/**/*.ts\" \"webview/**/*.ts\" \"mcp/src/**/*.ts\" \"scripts/preview.ts\"",
+    "scanner:build": "cargo build --manifest-path scanner/Cargo.toml --release --locked && node ./copyScanner.js",
     "codicons:update": "node ./buildCodiconNames.js",
     "vscode:prepublish": "npm run scanner:build && webpack --mode production",
-    "package:vsix": "vsce package --no-dependencies",
+    "package:vsix": "node scripts/package.cjs",
     "webpack": "webpack --mode development",
     "webpack-dev": "webpack --mode development --watch",
     "prepare": "husky",
     "mcp:build": "cd mcp && npm run build",
     "mcp:dev": "cd mcp && npm run dev",
     "mcp:test": "cd mcp && npm test",
-    "mcp:pack:check": "cd mcp && npm pack --dry-run"
+    "mcp:pack:check": "cd mcp && npm pack --dry-run",
+    "typecheck:webview": "tsc --noEmit -p tsconfig.webview.json",
+    "review": "node mcp/dist/mcp/src/check.js",
+    "preview": "node scripts/preview.cjs",
+    "bench": "node bench/run.js",
+    "test:host": "node scripts/test-host.cjs",
+    "scanner:test": "cargo fmt --manifest-path scanner/Cargo.toml -- --check && cargo clippy --manifest-path scanner/Cargo.toml --all-targets --locked -- -D warnings && cargo test --manifest-path scanner/Cargo.toml --locked",
+    "bench:agent": "node bench/agent.js",
+    "verify": "npm run scanner:test && npm run scanner:build && npm run typecheck && npm run typecheck:strict && npm run lint:check && npm run format:check && npm test && npm run mcp:test && npm run webpack",
+    "test:vsix": "node scripts/package.cjs --test",
+    "test:all": "npm run verify && npm run test:vsix"
   },
   "categories": [
     "Other"
   ],
   "activationEvents": [
-    "onStartupFinished"
+    "onStartupFinished",
+    "onCommand:todo-tree.queryTasks"
   ],
   "main": "./dist/extension",
   "contributes": {
@@ -315,6 +326,14 @@
         {
           "command": "todo-tree.excludeThisFile",
           "when": "false"
+        },
+        {
+          "command": "todo-tree.annotateAgentFinding",
+          "when": "false"
+        },
+        {
+          "command": "todo-tree.getAgentContext",
+          "when": "false"
         }
       ]
     },
@@ -435,43 +454,43 @@
       },
       {
         "command": "todo-tree.openDashboard",
-        "title": "Open Dashboard",
+        "title": "%todo-tree.command.openDashboard.title%",
         "category": "%todo-tree.command.category%",
         "icon": "$(dashboard)"
       },
       {
         "command": "todo-tree.scanChangedFilesOnly",
-        "title": "Scan Changed Files",
+        "title": "%todo-tree.command.scanChangedFilesOnly.title%",
         "category": "%todo-tree.command.category%",
         "icon": "$(git-compare)"
       },
       {
         "command": "todo-tree.scanStagedFilesOnly",
-        "title": "Scan Staged Files",
+        "title": "%todo-tree.command.scanStagedFilesOnly.title%",
         "category": "%todo-tree.command.category%",
         "icon": "$(git-pull-request)"
       },
       {
         "command": "todo-tree.exportDebtReport",
-        "title": "Export TODO Debt Report",
+        "title": "%todo-tree.command.exportDebtReport.title%",
         "category": "%todo-tree.command.category%",
         "icon": "$(graph)"
       },
       {
         "command": "todo-tree.getAgentContext",
-        "title": "Get Agent TODO Context",
+        "title": "%todo-tree.command.getAgentContext.title%",
         "category": "%todo-tree.command.category%",
         "icon": "$(json)"
       },
       {
         "command": "todo-tree.annotateAgentFinding",
-        "title": "Annotate Agent Finding",
+        "title": "%todo-tree.command.annotateAgentFinding.title%",
         "category": "%todo-tree.command.category%",
         "icon": "$(comment-discussion)"
       },
       {
         "command": "todo-tree.clearAgentAnnotations",
-        "title": "Clear Agent Annotations",
+        "title": "%todo-tree.command.clearAgentAnnotations.title%",
         "category": "%todo-tree.command.category%",
         "icon": "$(clear-all)"
       },
@@ -556,6 +575,23 @@
       {
         "command": "todo-tree.revealInFile",
         "title": "%todo-tree.command.revealInFile.title%",
+        "category": "%todo-tree.command.category%"
+      },
+      {
+        "command": "todo-tree.reviewStaged",
+        "title": "%todo-tree.command.reviewStaged.title%",
+        "category": "%todo-tree.command.category%",
+        "icon": "$(git-pull-request)"
+      },
+      {
+        "command": "todo-tree.findTask",
+        "title": "%todo-tree.command.findTask.title%",
+        "category": "%todo-tree.command.category%",
+        "icon": "$(search)"
+      },
+      {
+        "command": "todo-tree.openAgentContext",
+        "title": "%todo-tree.command.openAgentContext.title%",
         "category": "%todo-tree.command.category%"
       }
     ],
@@ -1200,7 +1236,7 @@
         "type": "object",
         "properties": {
           "todo-tree.regex.regex": {
-            "default": "(//|#|<!--|;|/\\*|^|^[ \\t]*(-|\\d+.))\\s*($TAGS)",
+            "default": "(//|#|<!--|;|/\\*|^|^[ \\t]*([-*+]|\\d+[.)]))[ \\t]*($TAGS)",
             "markdownDescription": "%todo-tree.configuration.regex.regex.markdownDescription%",
             "type": "string",
             "minLength": 1,
@@ -1262,18 +1298,37 @@
               "rust",
               "ripgrep"
             ],
-            "markdownDescription": "Selects the workspace scanner. `auto` uses the Rust scanner when available and falls back to ripgrep.",
+            "markdownDescription": "%todo-tree.scanner.engine.description%",
             "type": "string"
           },
           "todo-tree.scanner.path": {
             "default": "",
-            "markdownDescription": "Optional absolute path to a prebuilt `todo-scanner` executable.",
+            "markdownDescription": "%todo-tree.scanner.path.description%",
             "type": "string"
           },
           "todo-tree.scanner.maxFileSize": {
             "default": 1048576,
-            "markdownDescription": "Maximum file size, in bytes, that the Rust scanner will read.",
-            "type": "integer"
+            "markdownDescription": "%todo-tree.scanner.maxFileSize.description%",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          }
+        }
+      },
+      {
+        "title": "Todo Tree Review",
+        "type": "object",
+        "properties": {
+          "todo-tree.review.query": {
+            "type": "string",
+            "default": "is:urgent is:overdue",
+            "description": "%todo-tree.review.query%"
+          },
+          "todo-tree.review.max": {
+            "type": "integer",
+            "default": 0,
+            "minimum": 0,
+            "description": "%todo-tree.review.max%"
           }
         }
       }
@@ -1285,7 +1340,6 @@
     "fast-strftime": "^1.1.1",
     "find": "^0.3.0",
     "micromatch": "^4.0.2",
-    "regexp-match-indices": "^1.0.2",
     "treeify": "^1.1.0"
   },
   "devDependencies": {
@@ -1305,7 +1359,8 @@
     "ts-node": "^10.9.2",
     "typescript": "^6.0.3",
     "webpack": "^5.107.2",
-    "webpack-cli": "^7.0.2"
+    "webpack-cli": "^7.0.2",
+    "yauzl": "^3.3.1"
   },
   "lint-staged": {
     "*.ts": [
@@ -1315,5 +1370,19 @@
     "*.js": [
       "prettier --write"
     ]
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "%todo-tree.trust%",
+      "restrictedConfigurations": [
+        "todo-tree.scanner.path",
+        "todo-tree.ripgrep.ripgrep",
+        "todo-tree.ripgrep.ripgrepArgs",
+        "todo-tree.general.rootFolder",
+        "todo-tree.regex.regex",
+        "todo-tree.regex.subTagRegex"
+      ]
+    }
   }
 }

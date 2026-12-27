@@ -1,11 +1,6 @@
 # AI Agent TODO Interface
 
-Todo Tree Next exposes a small protocol layer for AI coding tools. The goal is not to add chat inside the extension; the goal is to make TODO debt readable and writable by agents.
-
-The interface has two parts:
-
-- Agent context: machine-readable TODO data ranked for action.
-- Agent annotations: temporary VS Code diagnostics written by an AI tool.
+Todo Tree Next provides machine-readable task context and commands for posting temporary editor diagnostics. The [MCP and CLI guide](../mcp/README.md) covers standalone clients, persistence and Git patch review.
 
 ## VS Code Commands
 
@@ -17,7 +12,7 @@ Returns the current workspace TODO context as JSON.
 const context = await vscode.commands.executeCommand('todo-tree.getAgentContext');
 ```
 
-Optional root override:
+Optionally pass the root of a trusted project.
 
 ```javascript
 const context = await vscode.commands.executeCommand('todo-tree.getAgentContext', {
@@ -51,15 +46,31 @@ Clears all diagnostics created through `todo-tree.annotateAgentFinding`.
 await vscode.commands.executeCommand('todo-tree.clearAgentAnnotations');
 ```
 
+## Working with the live VS Code index
+
+Run **Todo Tree · Preview Agent TODO Context** to inspect a read-only JSON document. Generated previews stay out of the task index. The command `todo-tree.getAgentContext` remains available for programmatic use. It requires a trusted workspace with the Rust scanner enabled and reads the disk workspace. It includes nearby code. Review source sharing requirements before forwarding the result.
+
+Use the read-only index when your integration needs the currently selected scope, including unsaved document overlays and staged snapshots.
+
+```javascript
+const result = await vscode.commands.executeCommand('todo-tree.queryTasks', {
+  query: 'is:active owner:lin',
+  order: 'priority',
+  page: 0
+});
+```
+
+Pages start at zero, contain at most 40 rows and clamp to the final page. Supported orders are `priority`, `file` and `due`. Queries may contain up to 500 characters. Results include `scope`, `busy`, unfiltered `stats`, filtered `count`, `page`, `pageSize` and `rows`. Calls read the latest published snapshot without triggering a scan or changing the UI. Row IDs are page-local. File positions are one-based with UTF-16 columns.
+
 ## CLI
 
 The Rust scanner also exposes the context directly:
 
 ```bash
-todo-scanner agent-context --root . --config todo-scanner-config.json
+dist/bin/todo-scanner agent-context --root . --config bench/config.json
 ```
 
-This lets external tools, scripts, CI jobs, and future MCP servers consume the same data without launching VS Code.
+This example uses the raw Rust configuration shape. On Windows the executable ends in .exe. The [MCP server and review CLI](../mcp/README.md) use the higher-level project configuration.
 
 ## Agent Context Schema
 
@@ -108,10 +119,10 @@ against this schema so VS Code commands, MCP tools, and CLI output keep the same
 
 `recommendedOrder` is calculated from a simple deterministic score:
 
-- `P0` and overdue items rank first.
-- TODOs in changed or staged files are raised because they affect the current branch.
-- Unassigned TODOs receive a triage bump.
-- Older files receive a small age bump.
+- Priority contributes 100, 75, 45, 20 or 5 points from P0 through unprioritized. Overdue adds 40, another recorded due date adds 10. A completed checkbox scores -1.
+- A local Git status adds 25. The legacy summary key `changedInCurrentBranch` counts items with a local Git status, including untracked files. Use the branch report for committed changes.
+- Missing ownership adds 10.
+- Every 14 days of file age adds one point up to 30. This is based on file history. Unknown history contributes zero. In a multi-root editor, per-root ranks are interleaved and renumbered.
 
 `recommendedAction` currently uses these values:
 
@@ -122,6 +133,7 @@ against this schema so VS Code commands, MCP tools, and CLI output keep the same
 | `triage-owner` | No assignee is present |
 | `investigate-risk` | `FIXME` or `BUG` needs investigation |
 | `schedule-maintenance` | Lower-risk maintenance item |
+| `completed` | Completed checkbox, excluded from urgent, unassigned and overdue totals |
 
 ## Annotation Schema
 
@@ -137,7 +149,7 @@ against this schema so VS Code commands, MCP tools, and CLI output keep the same
 }
 ```
 
-Supported severities:
+The following severities are supported.
 
 - `error`
 - `warning`

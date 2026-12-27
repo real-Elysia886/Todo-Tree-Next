@@ -72,42 +72,25 @@ export function regex(): { tags: string[]; regex: string; caseSensitive: boolean
     };
 }
 
-export function subTagRegex(): string | undefined {
-    return getConfig('todo-tree.regex').get<string>('subTagRegex');
+export function subTagRegex(): string {
+    return getConfig('todo-tree.regex').get<string>('subTagRegex', '');
 }
 
 export function ripgrepPath(): string {
-    function exeName() {
-        const isWin = /^win/.test(process.platform);
-        return isWin ? 'rg.exe' : 'rg';
+    const executable = process.platform === 'win32' ? 'rg.exe' : 'rg';
+    const configured = getConfig('todo-tree.ripgrep').get<string>('ripgrep');
+    if (configured && fs.existsSync(configured)) return configured;
+    for (const modules of ['node_modules.asar.unpacked', 'node_modules']) {
+        for (const bin of [
+            path.join('@vscode', 'ripgrep-universal', 'bin', process.platform + '-' + process.arch),
+            '@vscode/ripgrep/bin',
+            'vscode-ripgrep/bin',
+        ]) {
+            const candidate = path.join(vscode.env.appRoot, modules, bin, executable);
+            if (fs.existsSync(candidate)) return candidate;
+        }
     }
-
-    function exePathIsDefined(rgExePath: string | undefined): string | undefined {
-        return rgExePath && fs.existsSync(rgExePath) ? rgExePath : undefined;
-    }
-
-    let rgPath = '';
-
-    rgPath = exePathIsDefined(getConfig('todo-tree.ripgrep').get<string>('ripgrep')) || '';
-    if (rgPath) return rgPath;
-
-    rgPath = exePathIsDefined(path.join(vscode.env.appRoot, 'node_modules/vscode-ripgrep/bin/', exeName())) || '';
-    if (rgPath) return rgPath;
-
-    rgPath =
-        exePathIsDefined(path.join(vscode.env.appRoot, 'node_modules.asar.unpacked/vscode-ripgrep/bin/', exeName())) ||
-        '';
-    if (rgPath) return rgPath;
-
-    rgPath = exePathIsDefined(path.join(vscode.env.appRoot, 'node_modules/@vscode/ripgrep/bin/', exeName())) || '';
-    if (rgPath) return rgPath;
-
-    rgPath =
-        exePathIsDefined(path.join(vscode.env.appRoot, 'node_modules.asar.unpacked/@vscode/ripgrep/bin/', exeName())) ||
-        '';
-    if (rgPath) return rgPath;
-
-    return rgPath;
+    return '';
 }
 
 export function tags(): string[] {
@@ -136,6 +119,7 @@ export function clickingStatusBarShouldToggleHighlights(): boolean {
 }
 
 export function isValidScheme(uri: vscode.Uri): boolean {
+    if (uri && ['todo-tree-report', 'todo-tree-index', 'todotree-export'].includes(uri.scheme)) return false;
     const schemes = getConfig('todo-tree.general').get<string[]>('schemes', []);
     return !!(uri && uri.scheme && schemes && schemes.length && schemes.indexOf(uri.scheme) !== -1);
 }
@@ -213,12 +197,12 @@ export function backgroundColourScheme(): string[] {
     return getConfig('todo-tree.highlights').get<string[]>('backgroundColourScheme', []);
 }
 
-export function defaultHighlight(): any {
-    return getConfig('todo-tree.highlights').get<any>('defaultHighlight', {});
+export function defaultHighlight(): Record<string, unknown> {
+    return getConfig('todo-tree.highlights').get<Record<string, unknown>>('defaultHighlight', {});
 }
 
-export function customHighlight(): any {
-    return getConfig('todo-tree.highlights').get<any>('customHighlight', {});
+export function customHighlight(): Record<string, Record<string, unknown>> {
+    return getConfig('todo-tree.highlights').get<Record<string, Record<string, unknown>>>('customHighlight', {});
 }
 
 export function subTagClickUrl(): string {

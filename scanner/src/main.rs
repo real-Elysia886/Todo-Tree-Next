@@ -1,5 +1,6 @@
 mod config;
 mod daemon;
+mod history;
 mod matcher;
 mod output;
 mod walker;
@@ -76,15 +77,19 @@ fn scan_workspace(root: &Path, config: &ScannerConfig) -> Result<ScanOutput> {
 
     let file_items: Vec<Vec<TodoItem>> = paths
         .into_par_iter()
-        .filter_map(|path| {
-            let content = read_single_file(&path, config.max_file_size).ok()??;
-            Some(matcher.scan_text(&path, &content))
+        .filter_map(|entry| {
+            if entry.metadata().ok()?.len() > config.max_file_size {
+                return None;
+            }
+            let content = walker::read_text(entry.path()).ok()??;
+            Some(matcher.scan_text(entry.path(), &content))
         })
         .filter(|items| !items.is_empty())
         .collect();
 
     let matched_files = file_items.len();
-    let items = file_items.into_iter().flatten().collect::<Vec<_>>();
+    let mut items = file_items.into_iter().flatten().collect::<Vec<_>>();
+    items.sort_by(|a, b| a.file.cmp(&b.file).then(a.line.cmp(&b.line)));
 
     Ok(ScanOutput {
         workspace: clean_path(&root),
@@ -125,24 +130,57 @@ fn scan_file(root: &Path, file: &Path, config: &ScannerConfig) -> Result<ScanOut
 
 fn agent_context(root: &Path, config: &ScannerConfig) -> Result<AgentContext> {
     let output = scan_workspace(root, config)?;
-    let root = Path::new(&output.workspace);
+    Ok(build_agent_context(
+        Path::new(&output.workspace),
+        output.items.iter().collect(),
+    ))
+}
+
+fn build_agent_context(root: &Path, tasks: Vec<&TodoItem>) -> AgentContext {
+    let root_path = clean_path(root);
+    let root = Path::new(&root_path);
+    let mut last_file = String::new();
+    let mut source_lines: Vec<String> = Vec::new();
     let now = now_secs();
     let today = (now / 86_400) as i64;
     let git_status = collect_git_status(root);
-    let mut age_cache: HashMap<String, Option<u64>> = HashMap::new();
-    let mut items: Vec<(i64, AgentTodoItem)> = output
-        .items
-        .iter()
+    let ages = git_status
+        .as_ref()
+        .map(|statuses| {
+            history::file_ages(
+                root,
+                tasks
+                    .iter()
+                    .map(|task| relative_path(root, Path::new(&task.file)))
+                    .filter(|name| {
+                        !matches!(statuses.get(name).map(String::as_str), Some("untracked"))
+                    }),
+                now,
+            )
+        })
+        .unwrap_or_default();
+    let mut items: Vec<(i64, AgentTodoItem)> = tasks
+        .into_iter()
         .map(|item| {
             let relative_path = relative_path(root, Path::new(&item.file));
-            let git = git_status.get(&item.file).cloned();
-            let age_days = file_age_days(root, &relative_path, now, &mut age_cache);
-            let overdue = item
-                .due_date
+            let git = git_status
                 .as_ref()
-                .and_then(|date| parse_date_days(date))
-                .map(|due| due < today)
-                .unwrap_or(false);
+                .and_then(|status| status.get(&relative_path))
+                .cloned();
+            let age_days = ages.get(&relative_path).copied();
+            if last_file != item.file {
+                source_lines = fs::read_to_string(&item.file)
+                    .map(|text| text.lines().map(String::from).collect())
+                    .unwrap_or_default();
+                last_file.clone_from(&item.file);
+            }
+            let overdue = item.tag != "[x]"
+                && item
+                    .due_date
+                    .as_ref()
+                    .and_then(|date| parse_date_days(date))
+                    .map(|due| due < today)
+                    .unwrap_or(false);
             let score = recommendation_score(item, git.as_deref(), age_days, overdue);
 
             (
@@ -163,7 +201,7 @@ fn agent_context(root: &Path, config: &ScannerConfig) -> Result<AgentContext> {
                     age_days,
                     text: item.text.clone(),
                     context: item.context.clone(),
-                    context_snippet: context_snippet(Path::new(&item.file), item.line, 2)
+                    context_snippet: context_snippet(&source_lines, item.line, 2)
                         .unwrap_or_else(|| item.context.clone()),
                     recommended_order: 0,
                     recommended_action: recommended_action(item, overdue),
@@ -188,32 +226,37 @@ fn agent_context(root: &Path, config: &ScannerConfig) -> Result<AgentContext> {
         total: agent_items.len(),
         high_priority: agent_items
             .iter()
-            .filter(|item| item.priority == "P0" || item.priority == "P1")
+            .filter(|item| item.tag != "[x]" && (item.priority == "P0" || item.priority == "P1"))
             .count(),
         overdue: agent_items
             .iter()
             .filter(|item| {
-                item.due_date
-                    .as_ref()
-                    .and_then(|date| parse_date_days(date))
-                    .map(|due| due < today)
-                    .unwrap_or(false)
+                item.tag != "[x]"
+                    && item
+                        .due_date
+                        .as_ref()
+                        .and_then(|date| parse_date_days(date))
+                        .map(|due| due < today)
+                        .unwrap_or(false)
             })
             .count(),
-        unassigned: agent_items.iter().filter(|item| item.assignee.is_none()).count(),
+        unassigned: agent_items
+            .iter()
+            .filter(|item| item.tag != "[x]" && item.assignee.is_none())
+            .count(),
         changed_in_current_branch: agent_items
             .iter()
             .filter(|item| item.git_status.is_some())
             .count(),
     };
 
-    Ok(AgentContext {
+    AgentContext {
         schema_version: 1,
-        workspace: output.workspace,
+        workspace: root_path,
         generated_at: now,
         summary,
         items: agent_items,
-    })
+    }
 }
 
 fn clean_path(path: &Path) -> String {
@@ -265,25 +308,39 @@ fn relative_path(root: &Path, file: &Path) -> String {
         .replace('\\', "/")
 }
 
-fn collect_git_status(root: &Path) -> HashMap<String, String> {
+fn collect_git_status(root: &Path) -> Option<HashMap<String, String>> {
     let mut map = HashMap::new();
+    let prefix = Command::new("git")
+        .current_dir(root)
+        .args(["rev-parse", "--show-prefix"])
+        .output()
+        .ok()?;
+    if !prefix.status.success() {
+        return None;
+    }
+    let prefix = String::from_utf8_lossy(&prefix.stdout);
+    let prefix = prefix.trim_end_matches(['\r', '\n']);
     let output = Command::new("git")
         .arg("-C")
         .arg(root)
         .arg("status")
         .arg("--porcelain")
-        .arg("-z")
+        .arg("--untracked-files=all")
+        .args(["-z", "--", "."])
         .output();
 
     let Ok(output) = output else {
-        return map;
+        return None;
     };
     if !output.status.success() {
-        return map;
+        return None;
     }
 
     let text = String::from_utf8_lossy(&output.stdout);
-    let records: Vec<&str> = text.split('\0').filter(|record| !record.is_empty()).collect();
+    let records: Vec<&str> = text
+        .split('\0')
+        .filter(|record| !record.is_empty())
+        .collect();
     let mut index = 0;
     while index < records.len() {
         let record = records[index];
@@ -293,24 +350,21 @@ fn collect_git_status(root: &Path) -> HashMap<String, String> {
         }
 
         let status = &record[0..2];
-        let mut rel = record[3..].to_string();
+        let rel = record[3..].to_string();
         if (status.starts_with('R') || status.starts_with('C')) && index + 1 < records.len() {
             index += 1;
-            rel = records[index].to_string();
+            // The second NUL-delimited name is the old path.
         }
 
         if !status.contains('D') {
-            let file = root.join(&rel);
-            let key = file
-                .canonicalize()
-                .map(|path| clean_path(&path))
-                .unwrap_or_else(|_| clean_path(&file));
-            map.insert(key, git_status_label(status));
+            if let Some(key) = rel.strip_prefix(prefix) {
+                map.insert(key.to_owned(), git_status_label(status));
+            }
         }
         index += 1;
     }
 
-    map
+    Some(map)
 }
 
 fn git_status_label(status: &str) -> String {
@@ -332,47 +386,10 @@ fn git_status_label(status: &str) -> String {
     }
 }
 
-fn file_age_days(
-    root: &Path,
-    relative_path: &str,
-    now: u64,
-    cache: &mut HashMap<String, Option<u64>>,
-) -> Option<u64> {
-    if let Some(age) = cache.get(relative_path) {
-        return *age;
-    }
-
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .arg("log")
-        .arg("--follow")
-        .arg("--format=%ct")
-        .arg("--")
-        .arg(relative_path)
-        .output();
-
-    let age = output.ok().and_then(|output| {
-        if !output.status.success() {
-            return None;
-        }
-        let text = String::from_utf8_lossy(&output.stdout);
-        text.lines()
-            .filter_map(|line| line.trim().parse::<u64>().ok())
-            .last()
-            .map(|created| now.saturating_sub(created) / 86_400)
-    });
-    cache.insert(relative_path.to_string(), age);
-    age
-}
-
-fn context_snippet(file: &Path, line: usize, radius: usize) -> Option<String> {
-    let content = fs::read_to_string(file).ok()?;
-    let lines: Vec<&str> = content.lines().collect();
-    if lines.is_empty() {
+fn context_snippet(lines: &[String], line: usize, radius: usize) -> Option<String> {
+    if line == 0 || line > lines.len() {
         return None;
     }
-
     let start = line.saturating_sub(radius + 1);
     let end = usize::min(lines.len(), line + radius);
     Some(lines[start..end].join("\n"))
@@ -384,6 +401,9 @@ fn recommendation_score(
     age_days: Option<u64>,
     overdue: bool,
 ) -> i64 {
+    if item.tag == "[x]" {
+        return -1;
+    }
     let priority = match item.priority.as_str() {
         "P0" => 100,
         "P1" => 75,
@@ -407,6 +427,9 @@ fn recommendation_score(
 }
 
 fn recommended_action(item: &TodoItem, overdue: bool) -> String {
+    if item.tag == "[x]" {
+        return "completed".to_string();
+    }
     if overdue || item.priority == "P0" {
         "fix-first".to_string()
     } else if item.priority == "P1" {
@@ -425,7 +448,20 @@ fn parse_date_days(date: &str) -> Option<i64> {
     let year = parts.next()?.parse::<i64>().ok()?;
     let month = parts.next()?.parse::<i64>().ok()?;
     let day = parts.next()?.parse::<i64>().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let max_day = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if date.len() != 10
+        || date.as_bytes()[4] != b'-'
+        || date.as_bytes()[7] != b'-'
+        || parts.next().is_some()
+        || !(1..=12).contains(&month)
+        || !(1..=max_day).contains(&day)
+    {
         return None;
     }
     Some(days_from_civil(year, month, day))
@@ -442,6 +478,9 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 }
 
 fn run_benchmark(root: &Path, config: &ScannerConfig, iterations: u32) -> Result<ScanOutput> {
+    if iterations == 0 {
+        bail!("iterations must be positive");
+    }
     let mut times: Vec<u128> = Vec::with_capacity(iterations as usize);
     let mut last_output = None;
 

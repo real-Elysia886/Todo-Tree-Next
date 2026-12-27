@@ -1,24 +1,36 @@
+import { tagRegex, expandTags } from '../core/pattern';
 import * as micromatch from 'micromatch';
 import * as os from 'os';
 import * as path from 'path';
-const find = require('find') as any;
-const strftime = require('fast-strftime') as any;
-const commentPatterns = require('comment-patterns') as any;
+const find = require('find') as { fileSync(pattern: string, root: string): string[] };
+const strftime = require('fast-strftime') as { strftime(pattern: string, date: Date): string };
+interface CommentPattern {
+    name?: string;
+    singleLineComment?: { start: string }[];
+    multiLineComment?: unknown[];
+    regex?: RegExp;
+    cg?: { contentStart: number };
+}
+const commentPatterns = require('comment-patterns') as {
+    (filename: string): CommentPattern;
+    regex(filename: string): CommentPattern;
+};
 
 import colourNames = require('./colourNames');
 import themeColourNames = require('./themeColourNames');
 
-let config: any;
+type Configuration = typeof import('./config');
+let config: Configuration;
 
 const envRegex = new RegExp('\\$\\{(.*?)\\}', 'g');
 const rgbRegex = new RegExp('^rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*(\\d+(?:\\.\\d+)?))?\\)$', 'gi');
 const placeholderRegex = new RegExp('(\\$\\{.*\\})');
 
-export function init(configuration: any): void {
+export function init(configuration: Configuration): void {
     config = configuration;
 }
 
-export function isHexColour(colour: any): boolean {
+export function isHexColour(colour: unknown): boolean {
     if (typeof colour !== 'string') {
         return false;
     }
@@ -32,8 +44,8 @@ export function isHexColour(colour: any): boolean {
     );
 }
 
-export function isRgbColour(colour: any): boolean {
-    return colour && colour.match && colour.match(rgbRegex) !== null;
+export function isRgbColour(colour: unknown): boolean {
+    return typeof colour === 'string' && colour.match(rgbRegex) !== null;
 }
 
 export function isNamedColour(colour: string): boolean {
@@ -81,10 +93,12 @@ export function removeBlockComments(text: string, fileName: string): string {
         fileName = path.join(path.dirname(fileName), path.basename(fileName, extension)) + '.cpp';
     }
 
-    let commentPattern: any;
+    let commentPattern: CommentPattern | undefined;
     try {
         commentPattern = commentPatterns(fileName);
-    } catch (e) {}
+    } catch {
+        /* Unknown language: preserve the original text. */
+    }
 
     if (commentPattern && commentPattern.name === 'Markdown') {
         commentPattern = commentPatterns('.html');
@@ -112,7 +126,7 @@ export function removeBlockComments(text: string, fileName: string): string {
             }
             const commentMatch = commentPattern.regex.exec(text);
             if (commentMatch) {
-                for (let i = commentPattern.cg.contentStart; i < commentMatch.length; ++i) {
+                for (let i = commentPattern.cg?.contentStart ?? 1; i < commentMatch.length; ++i) {
                     if (commentMatch[i]) {
                         text = commentMatch[i];
                         break;
@@ -132,13 +146,15 @@ export function removeLineComments(text: string, fileName: string): string {
         fileName = path.join(path.dirname(fileName), path.basename(fileName, path.extname(fileName))) + '.js';
     }
 
-    let commentPattern: any;
+    let commentPattern: CommentPattern | undefined;
     try {
         commentPattern = commentPatterns(fileName);
-    } catch (e) {}
+    } catch {
+        /* Unknown language: preserve the original text. */
+    }
 
     if (commentPattern && commentPattern.singleLineComment) {
-        commentPattern.singleLineComment.map(function (comment: any) {
+        commentPattern.singleLineComment.map(function (comment) {
             if (result.indexOf(comment.start) === 0) {
                 result = result.substr(comment.start.length);
             }
@@ -149,14 +165,7 @@ export function removeLineComments(text: string, fileName: string): string {
 }
 
 export function getTagRegex(): string {
-    let tags = config.tags().slice().sort().reverse();
-    tags = tags.map(function (tag: string) {
-        tag = tag.replace(/\\/g, '\\\\\\');
-        tag = tag.replace(/[|{}()[\]^$+*?.-]/g, '\\$&');
-        return tag;
-    });
-    tags = tags.join('|');
-    return '(' + tags + ')';
+    return tagRegex(config.tags());
 }
 
 export function extractTag(
@@ -165,7 +174,7 @@ export function extractTag(
 ): { tag: string; withoutTag: string; before: string; after: string; tagOffset?: number; subTag?: string } {
     const c = config.regex();
     const flags = c.caseSensitive ? '' : 'i';
-    let tagMatch: any = null;
+    let tagMatch: RegExpExecArray | null = null;
     let tagOffset: number | undefined;
     let originalTag = '';
     let before = text;
@@ -193,22 +202,18 @@ export function extractTag(
                 text = rightOfTag;
                 after = rightOfTag;
             }
-            c.tags.map(function (tag: string) {
-                if (config.isRegexCaseSensitive()) {
-                    if (tag === tagMatch[0]) {
-                        originalTag = tag;
-                    }
-                } else if (tag.toLowerCase() === tagMatch[0].toLowerCase()) {
-                    originalTag = tag;
-                }
-            });
+            const matchedTag = tagMatch[0].toLowerCase() === '[x]' ? '[x]' : tagMatch[0];
+            originalTag =
+                c.tags.find((tag) =>
+                    c.caseSensitive ? tag === matchedTag : tag.toLowerCase() === matchedTag.toLowerCase()
+                ) ?? matchedTag;
         }
     }
     if (tagMatch === null && c.regex.trim() !== '') {
         const regex = new RegExp(c.regex, flags);
         const match = regex.exec(text);
         if (match !== null) {
-            tagMatch = true;
+            tagMatch = match;
             originalTag = match[0];
             before = text.substring(0, text.indexOf(originalTag));
             after = text.substring(before.length + originalTag.length);
@@ -226,10 +231,12 @@ export function extractTag(
     };
 }
 
-export function updateBeforeAndAfter(result: any, text: string, matchOffset?: number): any {
+export function updateBeforeAndAfter<
+    T extends { tagOffset?: number; subTag?: string; before?: string; after?: string; text?: string },
+>(result: T, text: string, matchOffset?: number): T {
     const c = config.regex();
     const flags = c.caseSensitive ? '' : 'i';
-    let tagMatch: any = null;
+    let tagMatch: RegExpExecArray | null = null;
 
     const tagRegex = new RegExp(getTagRegex(), flags);
     const subTagRegex = new RegExp(config.subTagRegex(), flags);
@@ -257,16 +264,11 @@ export function updateBeforeAndAfter(result: any, text: string, matchOffset?: nu
 }
 
 export function getRegexSource(): string {
-    let regex = config.regex().regex;
-    if (regex.indexOf('($TAGS)') > -1) {
-        regex = regex.split('($TAGS)').join(getTagRegex());
-    }
-
-    return regex;
+    return expandTags(config.regex().regex, config.tags());
 }
 
-export function getRegexForEditorSearch(global?: boolean): RegExp {
-    let flags = 'm';
+export function getRegexForEditorSearch(global?: boolean, indices = false): RegExp {
+    let flags = indices ? 'md' : 'm';
     if (global) {
         flags += 'g';
     }
@@ -305,7 +307,11 @@ export function isIncluded(name: string, includes: string[], excludes: string[])
     return included;
 }
 
-export function formatLabel(template: string, node: any, unexpectedPlaceholders?: string[]): string {
+export function formatLabel(
+    template: string,
+    node: Partial<import('./tree').TreeNode>,
+    unexpectedPlaceholders?: string[]
+): string {
     let result = template;
 
     const tag = String(node.actualTag).trim();
@@ -313,8 +319,8 @@ export function formatLabel(template: string, node: any, unexpectedPlaceholders?
     const filename = node.fsPath ? path.basename(node.fsPath) : '';
     const filepath = node.fsPath ? node.fsPath : '';
 
-    const formatLabelMap: Record<string, any> = {
-        line: node.line + 1,
+    const formatLabelMap: Record<string, string | number | undefined> = {
+        line: (node.line ?? 0) + 1,
         column: node.column,
         tag: tag,
         'tag:uppercase': tag.toUpperCase(),
@@ -334,7 +340,7 @@ export function formatLabel(template: string, node: any, unexpectedPlaceholders?
     // prepare regex to substitude "${name}" with it's value from map
     const re = new RegExp('\\$\\{(' + Object.keys(formatLabelMap).join('|') + ')\\}', 'gi');
     result = result.replace(re, function (matched) {
-        return formatLabelMap[matched.slice(2, -1).toLowerCase()];
+        return String(formatLabelMap[matched.slice(2, -1).toLowerCase()] ?? '');
     });
 
     if (unexpectedPlaceholders) {
@@ -393,7 +399,7 @@ export function replaceEnvironmentVariables(text: string): string {
     return text;
 }
 
-export function formatExportPath(template: string, dateTime?: any): string {
+export function formatExportPath(template: string, dateTime?: Date): string {
     let result = expandTilde(template);
     if (result) {
         result = strftime.strftime(result, dateTime || new Date());
@@ -442,12 +448,12 @@ export function isCodicon(icon: string): boolean {
     return icon.trim().indexOf('$(') === 0;
 }
 
-export function toGlobArray(globs: any): string[] {
+export function toGlobArray(globs: unknown): string[] {
     if (globs === undefined) {
         return [];
     }
     if (typeof globs === 'string') {
         return globs.split(',');
     }
-    return globs;
+    return Array.isArray(globs) ? globs.filter((value): value is string => typeof value === 'string') : [];
 }

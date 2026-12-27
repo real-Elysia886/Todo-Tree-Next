@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
-const octicons = require('@primer/octicons') as any;
+const octicons = require('@primer/octicons') as Record<string, { toSVG(attributes: Record<string, string>): string }>;
 
 import * as utils from './utils';
 import * as attributes from './attributes';
@@ -13,7 +13,7 @@ export function getIcon(
     context: vscode.ExtensionContext,
     tag: string,
     debug?: (text: string) => void
-): vscode.ThemeIcon | { dark: string; light: string } {
+): vscode.ThemeIcon | { dark: vscode.Uri; light: vscode.Uri } {
     let colour = attributes.getIconColour(tag);
 
     let darkIconPath = context.asAbsolutePath(path.join('resources/icons', 'dark', 'todo-green.svg'));
@@ -114,8 +114,8 @@ export function getIcon(
     }
 
     const icon = {
-        dark: darkIconPath,
-        light: lightIconPath,
+        dark: vscode.Uri.file(darkIconPath),
+        light: vscode.Uri.file(lightIconPath),
     };
 
     return icon;
@@ -136,13 +136,13 @@ export function validateIcons(workspace: typeof vscode.workspace): string {
         }
     }
 
-    var invalidIcons: string[] = [];
+    const invalidIcons: string[] = [];
     let result = '';
 
     checkIcon('defaultHighlight');
 
     const config = vscode.workspace.getConfiguration('todo-tree.highlights');
-    const customHighlight = config.get<Record<string, any>>('customHighlight', {});
+    const customHighlight = config.get<Record<string, unknown>>('customHighlight', {});
     Object.keys(customHighlight).forEach((tag) => {
         checkIcon('customHighlight.' + tag);
     });

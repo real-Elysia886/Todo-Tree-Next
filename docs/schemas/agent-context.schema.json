@@ -151,7 +151,8 @@
             "review-before-merge",
             "triage-owner",
             "investigate-risk",
-            "schedule-maintenance"
+            "schedule-maintenance",
+              "completed"
           ]
         }
       }

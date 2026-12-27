@@ -4,33 +4,13 @@ import * as path from 'path';
 import * as readline from 'readline';
 import { ScanOutput } from './types';
 
-interface ScannerOptions {
-    unquotedRegex: string;
-    caseSensitive?: boolean;
-    tags?: string[];
-    globs?: string[];
-    includeHiddenFiles?: boolean;
-    maxFileSize?: number;
-    multiline?: boolean;
-    outputChannel?: { appendLine(text: string): void };
-}
-
-interface ExtensionContextLike {
-    extensionPath?: string;
-    storageUri?: { fsPath: string };
-}
-
-interface ScannerConfigPayload {
-    regex: string;
-    case_sensitive: boolean;
-    tags: string[];
-    include_globs: string[];
-    exclude_globs: string[];
-    include_hidden_files: boolean;
-    max_file_size: number;
-    native_markdown: boolean;
-}
-
+import {
+    ScannerOptions,
+    ExtensionContextLike,
+    ScannerConfigPayload,
+    getScannerPath,
+    scannerConfigFromOptions,
+} from './scannerOptions';
 interface DaemonDescriptor {
     identity: string;
     exe: string;
@@ -54,64 +34,6 @@ interface DaemonResponse<T = unknown> {
     id: number;
     result?: T;
     error?: string;
-}
-
-function executableName(): string {
-    return process.platform === 'win32' ? 'todo-scanner.exe' : 'todo-scanner';
-}
-
-function candidatePaths(context: ExtensionContextLike): string[] {
-    const exe = executableName();
-    const extensionRoot = context.extensionPath || path.join(__dirname, '..');
-
-    return [
-        path.join(extensionRoot, 'scanner', 'target', 'release', exe),
-        path.join(extensionRoot, 'scanner', 'target', 'debug', exe),
-        path.join(extensionRoot, 'bin', exe),
-    ];
-}
-
-function configuredScannerPath(): string | undefined {
-    try {
-        const configured = require('vscode').workspace.getConfiguration('todo-tree.scanner').get('path', '');
-        if (configured && fs.existsSync(configured)) {
-            return configured;
-        }
-    } catch {
-        // Outside VS Code, tests and scripts use the bundled candidate paths.
-    }
-
-    return undefined;
-}
-
-function getScannerPath(context: ExtensionContextLike): string | undefined {
-    return configuredScannerPath() || candidatePaths(context).find(fs.existsSync);
-}
-
-function splitGlobs(globs?: string[]): { includeGlobs: string[]; excludeGlobs: string[] } {
-    const result = { includeGlobs: [] as string[], excludeGlobs: [] as string[] };
-    (globs || []).forEach((glob) => {
-        if (glob.indexOf('!') === 0) {
-            result.excludeGlobs.push(glob.substring(1));
-        } else {
-            result.includeGlobs.push(glob);
-        }
-    });
-    return result;
-}
-
-function scannerConfigFromOptions(options: ScannerOptions): ScannerConfigPayload {
-    const globs = splitGlobs(options.globs);
-    return {
-        regex: options.unquotedRegex,
-        case_sensitive: options.caseSensitive !== false,
-        tags: options.tags || [],
-        include_globs: globs.includeGlobs,
-        exclude_globs: globs.excludeGlobs,
-        include_hidden_files: options.includeHiddenFiles === true,
-        max_file_size: options.maxFileSize || 1024 * 1024,
-        native_markdown: true,
-    };
 }
 
 function normalizePath(value: string): string {
@@ -247,6 +169,7 @@ export class DaemonSession {
         this.processDownHandled = false;
         this.process = child_process.spawn(exe, ['daemon'], {
             stdio: ['pipe', 'pipe', 'pipe'],
+            windowsHide: true,
         });
 
         this.reader = readline.createInterface({
@@ -278,9 +201,7 @@ export class DaemonSession {
                 this.reconnectAttempts = 0;
 
                 if (options.outputChannel) {
-                    options.outputChannel.appendLine(
-                        `Todo Tree Daemon: Successfully preheated workspace cache for ${root}`
-                    );
+                    options.outputChannel.appendLine(`Todo Tree Daemon: Initialized scanner for ${root}`);
                 }
 
                 return result;
@@ -306,9 +227,7 @@ export class DaemonSession {
                 handler.resolve(response.result);
             }
         } catch (error) {
-            if (this.descriptor.options.outputChannel) {
-                this.descriptor.options.outputChannel.appendLine(`Todo Tree Daemon: IPC parse error: ${error}`);
-            }
+            this.rejectPending(new Error('Invalid scanner response: ' + String(error)));
         }
     }
 

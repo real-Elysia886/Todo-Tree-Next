@@ -23,7 +23,7 @@ function scannerAvailable() {
     const exe = process.platform === 'win32' ? 'todo-scanner.exe' : 'todo-scanner';
     return [
         path.join(__dirname, '..', 'scanner', 'target', 'release', exe),
-        path.join(__dirname, '..', 'bin', exe),
+        path.join(__dirname, '..', 'dist', 'bin', exe),
     ].some(fs.existsSync);
 }
 

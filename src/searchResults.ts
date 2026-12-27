@@ -1,76 +1,116 @@
-import * as path from 'path';
-import * as vscode from 'vscode';
+import { markdownCheckbox } from '../core/pattern';
+import type { Uri } from 'vscode';
+import type { ScannerMatch } from './types';
 
-const resultsByUri = new Map<string, any[]>();
-
-function uriKey(uri: vscode.Uri | string): string {
-    if (uri && typeof uri !== 'string' && uri.toString) return uri.toString();
-    return uri as string;
+export interface SearchResult {
+    uri: Uri;
+    match: string;
+    line: number;
+    column: number;
+    scanner?: ScannerMatch['scanner'];
+    staged?: { uri: Uri; root: string; ref: import('./gitIndex').BlobRef };
+    extraLines?: SearchResult[];
 }
 
-export function clear(): void {
-    resultsByUri.clear();
-}
+/** Own a complete snapshot. Keys compare URI values, not object identity. */
+export class ResultIndex {
+    private readonly files = new Map<string, Map<string, SearchResult>>();
+    private pending = new Set<string>();
 
-export function add(result: any): void {
-    const key = uriKey(result.uri);
-    let arr = resultsByUri.get(key);
-    if (!arr) {
-        arr = [];
-        resultsByUri.set(key, arr);
-    }
-    arr.push(result);
-}
-
-export function remove(uri: vscode.Uri | string): void {
-    resultsByUri.delete(uriKey(uri));
-}
-
-export function addToTree(tree: any): void {
-    for (const arr of resultsByUri.values()) {
-        for (const match of arr) {
-            if (match.added !== true) {
-                tree.add(match);
-                match.added = true;
-            }
+    add(match: SearchResult) {
+        const key = match.uri.toString();
+        let positions = this.files.get(key);
+        if (!positions) {
+            positions = new Map();
+            this.files.set(key, positions);
         }
+        // ripgrep and JS can also find a TODO inside a checkbox description.
+        if (match.column > 1 && positions.has(match.line + ':1') && markdownCheckbox.test(match.match)) return;
+        positions.set(match.line + ':' + match.column, match);
+        this.pending.add(key);
     }
-}
 
-export function containsMarkdown(): boolean {
-    for (const arr of resultsByUri.values()) {
-        for (const match of arr) {
-            if (match.uri && match.uri.fsPath && path.extname(match.uri.fsPath) === '.md') return true;
+    replace(uri: Uri, matches: SearchResult[]) {
+        this.files.delete(uri.toString());
+        this.pending.delete(uri.toString());
+        for (const match of matches) this.add(match);
+    }
+
+    *values(): IterableIterator<SearchResult> {
+        for (const bucket of this.files.values()) yield* bucket.values();
+    }
+
+    addToTree(tree: { add(match: SearchResult): void }) {
+        for (const key of this.pending) {
+            const bucket = this.files.get(key);
+            if (bucket) for (const match of bucket.values()) tree.add(match);
         }
+        this.pending.clear();
     }
-    return false;
-}
 
-export function count(): number {
-    let total = 0;
-    for (const arr of resultsByUri.values()) total += arr.length;
-    return total;
-}
+    markAsNotAdded() {
+        this.pending = new Set(this.files.keys());
+    }
 
-export function contains(result: any): boolean {
-    const key = uriKey(result.uri);
-    const arr = resultsByUri.get(key);
-    if (!arr) return false;
-    return arr.some(
-        (match: any) => match.uri === result.uri && match.line === result.line && match.column === result.column
-    );
-}
-
-export function markAsNotAdded(): void {
-    for (const arr of resultsByUri.values()) {
-        for (const match of arr) match.added = false;
+    containsMarkdown() {
+        for (const bucket of this.files.values()) {
+            if (bucket.values().next().value?.uri.fsPath.toLowerCase().endsWith('.md')) return true;
+        }
+        return false;
     }
 }
 
-export function filter(filterFunction: (match: any) => boolean): void {
-    for (const [key, arr] of resultsByUri) {
-        const filtered = arr.filter(filterFunction);
-        if (filtered.length === 0) resultsByUri.delete(key);
-        else resultsByUri.set(key, filtered);
+export type Scope = 'workspace' | 'changed' | 'staged';
+
+/** Only the most recent full scan may publish. A failed or cancelled job leaves the old index intact. */
+export class ScanSession {
+    private generation = 0;
+    private timers = new Map<string, ReturnType<typeof setTimeout>>();
+    index = new ResultIndex();
+    scope: Scope = 'workspace';
+    busy = false;
+    elapsedMs?: number;
+
+    start(scope: Scope) {
+        this.cancel();
+        const id = this.generation;
+        const started = Date.now();
+        const current = () => this.generation === id;
+        this.busy = true;
+        return {
+            current,
+            commit: (index: ResultIndex) => {
+                if (!current()) return false;
+                this.generation++;
+                this.index = index;
+                this.scope = scope;
+                this.busy = false;
+                this.elapsedMs = Date.now() - started;
+                return true;
+            },
+        };
+    }
+
+    schedule(key: string, run: () => void, delay = 250) {
+        this.forget(key);
+        this.timers.set(
+            key,
+            setTimeout(() => {
+                this.timers.delete(key);
+                run();
+            }, delay)
+        );
+    }
+
+    forget(key: string) {
+        clearTimeout(this.timers.get(key));
+        this.timers.delete(key);
+    }
+
+    cancel() {
+        this.generation++;
+        this.busy = false;
+        for (const timer of this.timers.values()) clearTimeout(timer);
+        this.timers.clear();
     }
 }

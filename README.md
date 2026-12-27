@@ -1,303 +1,89 @@
-<h1 align="center">
-  <br>
-  <img src="resources/todo-tree.png" alt="Todo Tree_Next" width="104">
-  <br>
-  Todo Tree_Next
-  <br>
-</h1>
+# Todo Tree Next
 
-<p align="center">
-  <strong>A faster, smarter TODO tree for VS Code, rebuilt with TypeScript, Rust, Git awareness, and AI Agent context.</strong>
-</p>
+[简体中文](README_CN.md) · [Architecture](docs/REWRITE.md) · [Benchmarks](docs/BENCHMARK.md) · [MCP & CLI](mcp/README.md)
 
-<p align="center">
-  <a href="README.md">English</a> ·
-  <a href="README_CN.md">中文</a> ·
-  <a href="docs/AGENT_INTERFACE.md">AI Agent Interface</a> ·
-  <a href="docs/BENCHMARK.md">Benchmarks</a>
-</p>
+Find code tasks by owner, priority and deadline in VS Code. Review what you actually staged before a commit. Reuse the same query in your editor, on a pull request and from an MCP client.
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Marketplace-Todo%20Tree__Next-007ACC?logo=visualstudiocode" alt="VS Code Marketplace">
-  <img src="https://img.shields.io/badge/Rust-scanner-orange?logo=rust" alt="Rust scanner">
-  <img src="https://img.shields.io/badge/TypeScript-modular-blue?logo=typescript" alt="TypeScript">
-  <img src="https://img.shields.io/badge/AI%20Agent-ready-6f42c1" alt="AI Agent ready">
-  <img src="https://img.shields.io/badge/tests-187%20passing-brightgreen" alt="Tests">
-</p>
+![Light theme with sample tasks, query controls, staged review and Git history](resources/inbox-en.png)
 
-<p align="center">
-  <img src="resources/screenshot.png" alt="Todo Tree_Next screenshot" width="860">
-</p>
+## Try it in VS Code
 
-## Why Todo Tree_Next
+Open the latest successful `main` build in [GitHub Actions](https://github.com/real-Elysia886/Todo-Tree-Next/actions/workflows/ci.yml). Under Artifacts, download and extract your platform package. For a browser demo, download `todo-tree-next-demo` and open `demo-light.html` for English or `demo.html` for Chinese.
 
-Todo Tree_Next keeps the familiar Todo Tree workflow, then turns it into a modern project-maintenance surface:
+Install the VSIX for your OS and architecture using **Extensions · Install from VSIX** in VS Code 1.120 or later. The package includes its native scanner. Git features require a local Git installation.
 
-- Find TODO, FIXME, BUG, markdown tasks, and custom tags across large workspaces.
-- Scan quickly with a native Rust engine while keeping ripgrep as a fallback.
-- See priority, ownership, labels, due dates, Git status, and branch-level TODO debt.
-- Use the dashboard to understand where work is concentrated.
-- Give AI coding tools structured TODO context and let them annotate findings back into VS Code.
+Add a comment to a source file.
 
-## Feature Snapshot
+```ts
+// TODO P1 Cover expired sessions @lin #auth
+// FIXME P2 Handle duplicate callbacks @chen #payments due:2030-09-01
+```
 
-| Capability | What you get |
+1. Run **Todo Tree · Open Dashboard**. Search for `is:active owner:lin label:auth`. Press `/` to focus search, use the arrow keys to navigate and press Enter on a row to open it. Pin frequent searches, apply them to the tree or copy all matches as a Markdown checklist.
+2. On a task line, press `Ctrl+.` or `⌘.` to change priority or toggle a Markdown checkbox. These edits support Undo. Save when ready.
+3. Stage the file and then change P1 to P3 in the working copy. **Scan Staged Files** opens the read-only P1 snapshot. **Review Staged TODOs** evaluates added lines in the index, even after the working copy changes.
+4. Save and stage the P3 change, then review again. The default rule clears the first task and still flags any other urgent or overdue additions.
+
+**Find Task** opens the quick picker. Switch between tree, flat and tags-only views or keep using the original highlighting and grouping commands.
+
+## Pick the right source
+
+| Command or scope | What it reads |
 | --- | --- |
-| Fast scanning | Rust workspace scanner, file-level incremental refresh, max file size guard |
-| Rich TODO metadata | `P0`-`P3`, `TODO!`, `TODO?`, `@assignee`, `due:YYYY-MM-DD`, `#labels` |
-| Smart filtering | Queries like `tag:TODO path:src priority:P0 status:open` |
-| Native markdown tasks | `- [ ]`, `- [x]`, numbered tasks, and normal code comments |
-| Git workflows | Scan changed/staged files and export branch TODO debt reports |
-| Dashboard | Counts, charts, trend view, scanner controls, filter controls, Git actions |
-| AI Agent interface | `getAgentContext`, `annotateAgentFinding`, and `agent-context` CLI JSON |
-| Compatibility | Original tree, highlights, export, status bar, grouping, and navigation remain available |
+| Workspace | Files on disk overlaid with open documents by default. Current file, open files and disk-only modes are available |
+| Scan Changed Files | Working files on disk reported by Git, including untracked files |
+| Scan Staged Files | Whole files from the Git index, identified by object ID |
+| Review Staged TODOs | Added and removed lines in the staged patch. Only unfinished additions count toward the threshold |
+| Export TODO Debt Report | Committed changes from the merge base with a selected ref to HEAD, as Markdown or JSON |
 
-## Install
+## Query examples
 
-1. Download or build a `.vsix`.
-2. Open the VS Code Extensions view.
-3. Choose `...` > `Install from VSIX...`.
-4. Select the generated package.
+Different fields combine with AND. Repeated values of the same field combine with OR. Use a leading minus to exclude matches. Quote phrases containing spaces.
 
-## Everyday Commands
-
-```text
-Todo Tree: Refresh
-Todo Tree: Open Dashboard
-Todo Tree: Scan Changed Files
-Todo Tree: Scan Staged Files
-Todo Tree: Export TODO Debt Report
-Todo Tree: Get Agent TODO Context
-Todo Tree: Clear Agent Annotations
-```
-
-## Smart Filtering
-
-Mix plain text with structured fields:
-
-```text
-auth
-tag:TODO
-path:src
-file:README.md
-text:refactor
-priority:P0
-status:open
-tag:FIXME path:src priority:P1
-```
-
-| Field | Matches |
+| Query | Result |
 | --- | --- |
-| `tag` | `TODO`, `FIXME`, `BUG`, `[ ]`, `[x]`, custom tags |
-| `path` | Full file path |
-| `file` | File name |
-| `text` | TODO content |
-| `priority` | `P0`, `P1`, `P2`, `P3`, `none` |
-| `status` | Markdown task status: `open` or `done` |
+| `is:urgent is:overdue` | Unfinished P0, P1 or overdue tasks |
+| `owner:lin is:active -path:vendor` | Lin’s active tasks outside vendor paths |
+| `label:api is:unassigned` | Unowned active API work |
+| `tag:FIXME tag:BUG file:auth text:"refresh token"` | Find a phrase in matching files and tags |
+| `priority:P2 due:upcoming` | Unfinished P2 work with a future deadline |
+| `status:open` or `status:done` | Unchecked or checked Markdown items. Ordinary comments have status `unknown` |
 
-## Priority And Metadata
+Use `P0` through `P3`, `TODO!` for P0, `TODO?` for P2, `@owner`, `#label` and `due:YYYY-MM-DD`. Deadlines use UTC days. `is:active` includes ordinary comments. Besides exact dates, `due:today`, `due:none` and `due:overdue` are supported.
 
-```javascript
-// TODO:P0 fix auth bug @alice due:2026-06-01 #security
-// FIXME:P1 memory leak @bob #backend
-// TODO! urgent task      -> P0
-// TODO? needs discussion -> P2
+With `todo-tree.tree.autoRefresh` enabled, the extension groups disk changes from terminals and coding assistants into a single refresh. After staging again, refresh the staged snapshot explicitly.
+
+## Check a Git patch
+
+```sh
+npm ci --prefix mcp
+npm run mcp:build
+npm run --silent review -- --staged
+npm run --silent review -- --base origin/main --query "is:urgent" --max 0 --format sarif > review.sarif
 ```
 
-The scanner turns these hints into structured data used by the tree, dashboard, exports, Git reports, and AI Agent interface.
+The CLI only needs Node.js, its package dependencies and Git. Use `--root` for another repository. The default rule is `is:urgent is:overdue` with a maximum of zero. Removing tasks never offsets an addition. Exit codes are `0` for pass, `1` for review and `2` for input or execution errors. The equivalent editor settings are `todo-tree.review.query` and `todo-tree.review.max`. See the [CLI and MCP guide](mcp/README.md) for configuration and working examples.
 
-## Dashboard And Git
+## Build, preview and verify
 
-`Todo Tree: Open Dashboard` gives you a compact control center:
+Use Node.js 22.17+, npm, Git and a stable Rust toolchain with rustfmt and Clippy. From this repository run the following commands.
 
-- tag and priority distribution
-- TODO trend chart
-- scanner engine switch: `auto`, `rust`, `ripgrep`
-- scan mode controls
-- smart filter input
-- changed/staged scan shortcuts
-
-Git-focused commands help review TODO debt before merge:
-
-```text
-Todo Tree: Scan Changed Files
-Todo Tree: Scan Staged Files
-Todo Tree: Export TODO Debt Report
+```sh
+npm ci
+npm ci --prefix mcp
+npm run verify
+npm run preview
+npm run package:vsix
 ```
 
-## AI Agent Interface
+- Press F5 in VS Code for a development host. Open `output/playwright/demo-light.html` or `demo.html` in a browser for a standalone preview with sample data. Pick **Review staged**, then **Simulate staging P3**. The demo evaluates an embedded patch locally without reading your workspace.
+- `npm run verify` checks Rust, strict TypeScript, lint, formatting, extension tests, compiled MCP and CLI integration tests, then bundles the extension.
+- Set `VSCODE_EXECUTABLE` to the absolute path of the desktop executable. `npm run test:vsix` packages, compares the compiled assets byte for byte and runs an isolated host against the extracted VSIX.
+- The default `auto` engine tries Rust and falls back to ripgrep for unsupported features such as multiline regex. Choose `rust` to surface failures explicitly. The default file limit is 1 MiB.
+- Git history and agent context require a trusted workspace. Read the [agent interface](docs/AGENT_INTERFACE.md) before connecting a client that may receive source excerpts.
 
-Todo Tree_Next exposes TODO debt as a machine-readable project index. AI coding tools can read ranked TODO context, then write temporary editor diagnostics as review notes or suggested actions.
+On a Windows x64 synthetic fixture with 5,000 files, the median repeat workspace scan fell from 150.42 ms to 60.02 ms across 21 paired runs. [See the protocol, raw samples and limitations](docs/BENCHMARK.md).
 
-VS Code command API:
+[Compatibility](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md) · [MIT license](License.txt)
 
-```javascript
-const context = await vscode.commands.executeCommand('todo-tree.getAgentContext');
-
-await vscode.commands.executeCommand('todo-tree.annotateAgentFinding', {
-  file: 'src/auth.ts',
-  line: 42,
-  column: 5,
-  severity: 'warning',
-  message: 'P0 TODO touches authentication code; review before merge.'
-});
-
-await vscode.commands.executeCommand('todo-tree.clearAgentAnnotations');
-```
-
-CLI:
-
-```bash
-todo-scanner agent-context --root . --config todo-scanner-config.json
-```
-
-Agent context includes file path, line/column, tag, priority, assignee, due date, labels, Git status, approximate age, code snippet, recommended action, and recommended order.
-
-Full schema: [docs/AGENT_INTERFACE.md](docs/AGENT_INTERFACE.md)
-
-## MCP Server
-
-The MCP (Model Context Protocol) server is published independently from the VS Code extension as `@real-elysia886/todo-tree-mcp`. This keeps the VSIX small and lets CLI tools use TODO intelligence without depending on a VS Code installation.
-
-### Setup
-
-```json
-// .claude/settings.json
-{
-  "mcpServers": {
-    "todo-tree": {
-      "command": "npx",
-      "args": ["@real-elysia886/todo-tree-mcp", "path/to/workspace"],
-      "env": {
-        "TODO_TREE_SCANNER_PATH": "path/to/todo-scanner"
-      }
-    }
-  }
-}
-```
-
-Or run directly:
-
-```bash
-TODO_TREE_SCANNER_PATH=path/to/todo-scanner npx @real-elysia886/todo-tree-mcp path/to/workspace
-```
-
-### Available Tools
-
-| Tool | Description |
-| --- | --- |
-| `scan_workspace` | Scan workspace for TODO/FIXME/BUG comments |
-| `scan_file` | Scan a single file |
-| `get_agent_context` | Ranked TODO context with git status, age analysis, and recommended actions |
-| `filter_todos` | Structured query filtering (`tag:TODO path:src priority:P0`) |
-| `annotate_finding` | Write annotations to `.todo-tree/annotations.json` |
-| `clear_annotations` | Clear annotations, optionally by source |
-| `get_debt_report` | TODO debt report (current branch vs base) |
-| `get_branch_todo_risk` | PR-ready TODO risk summary with added debt, overdue items, and changed-file TODOs |
-
-### MCP Resources
-
-| Resource | URI | Description |
-| --- | --- | --- |
-| Agent Context | `todo-tree://agent-context/{root}` | Live TODO context, updates on file changes |
-| Annotations | `todo-tree://annotations/{root}` | Current annotations |
-
-### Configuration
-
-The MCP server reads configuration from (in priority order):
-
-1. Environment variables: `TODO_TREE_SCANNER_PATH`, `TODO_TREE_TAGS`, `TODO_TREE_EXCLUDE_GLOBS`
-2. Config file: `.todo-tree/config.json` in workspace root
-3. Defaults matching the VS Code extension
-
-## Architecture
-
-```text
-MCP server (standalone, no VS Code required)
-  mcp/src/index.ts      MCP server entry point (stdio transport)
-  mcp/src/scanner.ts    Rust CLI subprocess adapter
-  mcp/src/config.ts     Configuration from env/file/defaults
-  mcp/src/annotations.ts  JSON file-based annotation storage
-  mcp/src/debtReport.ts Git TODO debt report
-  mcp/src/filterQuery.ts  Structured filter parser
-  mcp/src/watcher.ts    File watching + MCP resource notifications
-
-VS Code extension
-  extension.ts          entry point and legacy glue
-  scannerClient.ts      Rust CLI JSON protocol
-  agentInterface.ts     AI Agent context and diagnostics
-  dashboard.ts          Webview dashboard
-  tree.ts               Tree data provider
-  filterQuery.ts        Structured filter parser
-  gitScanner.ts         Git changed/staged scan
-  debtReport.ts         Git TODO debt report
-  constants.ts          Shared constants (scan modes, status bar, buttons)
-  globUtils.ts          Glob building utilities for ripgrep
-  config.ts             Configuration reader with caching layer
-  searchResults.ts      Map-indexed search result store
-
-Rust scanner
-  main.rs               scan-workspace, scan-file, agent-context, benchmark
-  walker.rs             .gitignore-aware traversal
-  matcher.rs            TODO matching and metadata extraction
-  output.rs             JSON output schema
-```
-
-## Develop And Package
-
-```bash
-npm install
-npm run scanner:build
-npm run webpack
-npm test
-npm run lint:check
-npm run format:check
-npm run test:coverage
-cargo test --manifest-path scanner/Cargo.toml
-
-# MCP server
-cd mcp && npm install && npm run build && npm test
-```
-
-Package:
-
-```bash
-npm run vscode:prepublish
-npx --yes @vscode/vsce package
-```
-
-Test coverage:
-
-| Type | Count |
-| --- | ---: |
-| QUnit tests | 122 |
-| Rust tests | 38 |
-| MCP tests | 27 |
-| Total | 187 |
-
-## Configuration
-
-```json
-{
-  "todo-tree.scanner.engine": "auto",
-  "todo-tree.scanner.path": "",
-  "todo-tree.scanner.maxFileSize": 1048576
-}
-```
-
-| Value | Behavior |
-| --- | --- |
-| `auto` | Use Rust scanner when available, fallback to ripgrep |
-| `rust` | Force Rust scanner |
-| `ripgrep` | Use the original ripgrep scanner |
-
-## More Documentation
-
-- [Rewrite notes](docs/REWRITE.md)
-- [Feature compatibility](docs/COMPATIBILITY.md)
-- [AI Agent interface](docs/AGENT_INTERFACE.md)
-- [Benchmark report](docs/BENCHMARK.md)
-
-## License
-
-MIT. Based on the original [Todo Tree](https://github.com/Gruntfuggly/todo-tree) extension by Gruntfuggly.
+Derived from Gruntfuggly’s [Todo Tree](https://github.com/Gruntfuggly/todo-tree).

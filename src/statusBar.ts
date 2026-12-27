@@ -83,7 +83,7 @@ export function updateInformation(
                     text += ' ';
                 }
                 const icon = attributes.getIcon(tag);
-                if (icon !== config.defaultHighlight().icon && showIcons) {
+                if (icon && icon !== config.defaultHighlight().icon && showIcons) {
                     const iconStr = !utils.isCodicon(icon) ? '$(' + icon + ')' : icon;
                     text += iconStr + ' ' + counts[tag] + '  ';
                 } else {

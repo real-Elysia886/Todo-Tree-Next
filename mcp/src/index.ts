@@ -5,69 +5,120 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { SubscribeRequestSchema, UnsubscribeRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import * as path from 'path';
+import { realpathSync } from 'node:fs';
 import { loadConfig } from './config.js';
 import * as scanner from './scanner.js';
 import { createMatcher } from './filterQuery.js';
 import { loadAnnotations, addAnnotations, clearAnnotations } from './annotations.js';
-import { generateReport, formatMarkdown, formatJson, getDefaultBaseBranch } from './debtReport.js';
+import { evaluate } from '../../core/policy.js';
+import { stagedReport, generateReport, formatMarkdown, formatJson, getDefaultBaseBranch } from './debtReport.js';
 import { createBranchTodoRisk, getChangedFilesSinceBase } from './branchRisk.js';
 import { FileWatcher } from './watcher.js';
 
 const server = new McpServer(
     {
         name: 'todo-tree-mcp',
-        version: '0.1.0',
+        version: '0.2.0',
     },
     { capabilities: { resources: { subscribe: true } } }
 );
 
-const watchers = new Map<string, FileWatcher>();
+interface Subscription {
+    watcher: FileWatcher;
+    uris: Map<string, string>;
+}
+const watchers = new Map<string, Subscription>();
 
-function getWatcher(root: string): FileWatcher {
-    let watcher = watchers.get(root);
-    if (!watcher) {
-        watcher = new FileWatcher(root, (uri) => {
-            server.server.sendResourceUpdated({ uri });
-        });
-        watcher.start();
-        watchers.set(root, watcher);
-    }
-    return watcher;
+function resourceKey(uri: string) {
+    const match = /^todo-tree:\/\/(agent-context|annotations)\/(.+)$/.exec(uri);
+    if (!match) throw new Error('Unknown Todo Tree resource');
+    return { kind: match[1], root: resolveRoot(decodeURIComponent(match[2])) };
 }
 
+// Use the startup directory as the common boundary for tools, writes and subscriptions.
+const workspace = realpathSync(process.argv[2] || process.cwd());
 function resolveRoot(root?: string): string {
-    return path.resolve(root || process.argv[2] || process.cwd());
+    const resolved = root ? realpathSync(path.resolve(workspace, root)) : workspace;
+    const relative = path.relative(workspace, resolved);
+    if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))
+        throw new Error('Root must be inside the configured workspace');
+    return resolved;
+}
+
+function resolveFile(root: string, filename: string): string {
+    const candidate = path.resolve(root, filename);
+    const relative = path.relative(root, candidate);
+    if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))
+        throw new Error('File must be inside the configured workspace');
+    const resolved = realpathSync(candidate);
+    const actualRelative = path.relative(root, resolved);
+    if (actualRelative === '..' || actualRelative.startsWith('..' + path.sep) || path.isAbsolute(actualRelative))
+        throw new Error('File must be inside the configured workspace');
+    return resolved;
+}
+
+const pageOptions = {
+    limit: z.number().int().min(1).max(500).optional().describe('Maximum items to return. Omit for all.'),
+    offset: z.number().int().nonnegative().safe().optional().describe('Number of matches to skip, starting at zero.'),
+};
+function page<T>(items: T[], { limit, offset = 0 }: { limit?: number; offset?: number }) {
+    return items.slice(offset, limit ? offset + limit : undefined);
 }
 
 function getConfig(root: string) {
     return loadConfig(root);
 }
 
-// Start the file watcher when a client subscribes so it receives resources/updated on changes.
-server.server.setRequestHandler(SubscribeRequestSchema, async (request) => {
-    const match = /^todo-tree:\/\/(?:agent-context|annotations)\/(.+)$/.exec(request.params.uri);
-    if (match) {
-        getWatcher(resolveRoot(decodeURIComponent(match[1])));
+// A plain read is stateless. Bind OS watchers to active subscriptions only.
+server.server.setRequestHandler(SubscribeRequestSchema, async ({ params: { uri } }) => {
+    const { root, kind } = resourceKey(uri);
+    let subscription = watchers.get(root);
+    if (!subscription) {
+        const uris = new Map<string, string>();
+        const watcher = new FileWatcher(root, (changed) => {
+            for (const [address, type] of uris)
+                if (type === changed) void server.server.sendResourceUpdated({ uri: address }).catch(() => {});
+        });
+        subscription = { watcher, uris };
+        watchers.set(root, subscription);
+    }
+    subscription.uris.set(uri, kind);
+    try {
+        await subscription.watcher.start();
+    } catch (error) {
+        if (watchers.get(root) === subscription) watchers.delete(root);
+        await subscription.watcher.stop();
+        throw error;
     }
     return {};
 });
 
-server.server.setRequestHandler(UnsubscribeRequestSchema, async () => ({}));
+server.server.setRequestHandler(UnsubscribeRequestSchema, async ({ params: { uri } }) => {
+    const { root } = resourceKey(uri);
+    const subscription = watchers.get(root);
+    if (subscription?.uris.delete(uri) && !subscription.uris.size) {
+        watchers.delete(root);
+        await subscription.watcher.stop();
+    }
+    return {};
+});
 
 // Tool: scan_workspace
 server.tool(
     'scan_workspace',
     'Scan a workspace directory for TODO/FIXME/BUG comments. Returns all matched items with file, line, tag, priority, and metadata.',
     {
-        root: z.string().optional().describe('Absolute path to workspace root. Defaults to current working directory.'),
+        ...pageOptions,
+        root: z.string().optional().describe('Absolute path to workspace root. Defaults to the server workspace.'),
         tags: z
-            .array(z.string())
+            .array(z.string().min(1))
+            .nonempty()
             .optional()
             .describe('Tags to scan for. Defaults to [TODO, FIXME, BUG, HACK, XXX, [ ], [x]].'),
         includeGlobs: z.array(z.string()).optional().describe('Glob patterns to include.'),
         excludeGlobs: z.array(z.string()).optional().describe('Glob patterns to exclude.'),
         caseSensitive: z.boolean().optional().describe('Case-sensitive matching. Default true.'),
-        maxFileSize: z.number().optional().describe('Max file size in bytes. Default 1048576.'),
+        maxFileSize: z.number().int().positive().optional().describe('Max file size in bytes. Default 1048576.'),
     },
     async (params) => {
         const root = resolveRoot(params.root);
@@ -78,7 +129,7 @@ server.tool(
         if (params.caseSensitive !== undefined) config.caseSensitive = params.caseSensitive;
         if (params.maxFileSize) config.maxFileSize = params.maxFileSize;
 
-        const result = await scanner.scanWorkspace(root, config);
+        const result = page(await scanner.scanWorkspace(root, config), params);
         return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
     }
 );
@@ -90,7 +141,7 @@ server.tool(
     {
         root: z.string().optional().describe('Workspace root path.'),
         file: z.string().describe('Absolute or relative path to the file.'),
-        tags: z.array(z.string()).optional(),
+        tags: z.array(z.string().min(1)).nonempty().optional(),
         caseSensitive: z.boolean().optional(),
     },
     async (params) => {
@@ -99,7 +150,7 @@ server.tool(
         if (params.tags) config.tags = params.tags;
         if (params.caseSensitive !== undefined) config.caseSensitive = params.caseSensitive;
 
-        const filePath = path.isAbsolute(params.file) ? params.file : path.join(root, params.file);
+        const filePath = resolveFile(root, params.file);
         const result = await scanner.scanFile(root, filePath, config);
         return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
     }
@@ -110,8 +161,9 @@ server.tool(
     'get_agent_context',
     'Get ranked TODO context for AI agents. Returns TODOs sorted by urgency with git status, age analysis, priority, and recommended actions. Use this for code review, task planning, or technical debt analysis.',
     {
-        root: z.string().optional().describe('Workspace root. Defaults to current working directory.'),
-        tags: z.array(z.string()).optional(),
+        ...pageOptions,
+        root: z.string().optional().describe('Workspace root. Defaults to the server workspace.'),
+        tags: z.array(z.string().min(1)).nonempty().optional(),
         excludeGlobs: z.array(z.string()).optional(),
     },
     async (params) => {
@@ -121,6 +173,7 @@ server.tool(
         if (params.excludeGlobs) config.excludeGlobs = params.excludeGlobs;
 
         const result = await scanner.getAgentContext(root, config);
+        result.items = page(result.items, params);
         return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
     }
 );
@@ -130,18 +183,22 @@ server.tool(
     'filter_todos',
     'Filter TODOs using structured queries like "tag:TODO path:src priority:P0". Supports field:value pairs and free-text search.',
     {
-        root: z.string().optional().describe('Workspace root. Defaults to current working directory.'),
+        ...pageOptions,
+        root: z.string().optional().describe('Workspace root. Defaults to the server workspace.'),
         query: z
             .string()
-            .describe('Filter query. Supports: tag:, path:, file:, text:, priority:, status:. Free text also works.'),
-        tags: z.array(z.string()).optional(),
+            .describe(
+                'Filter query. Fields: tag, path, file, text, priority, status, owner, label, due, is. Try is:overdue -owner:alice or is:active label:api.'
+            ),
+        tags: z.array(z.string().min(1)).nonempty().optional(),
         caseSensitive: z.boolean().optional(),
     },
     async (params) => {
         const root = resolveRoot(params.root);
         const config = getConfig(root);
         if (params.tags) config.tags = params.tags;
-        const caseSensitive = params.caseSensitive ?? config.caseSensitive;
+        const caseSensitive = params.caseSensitive ?? false;
+        if (params.caseSensitive !== undefined) config.caseSensitive = params.caseSensitive;
 
         const matches = await scanner.scanWorkspace(root, config);
         const matcher = createMatcher(params.query, caseSensitive);
@@ -149,27 +206,26 @@ server.tool(
             matcher({
                 fsPath: m.fsPath,
                 actualTag: m.scanner.tag,
-                tag: m.scanner.tag,
-                priority: m.scanner.priority,
+                ...m.scanner,
                 label: m.match,
             })
         );
-        return { content: [{ type: 'text', text: JSON.stringify(filtered, null, 2) }] };
+        return { content: [{ type: 'text', text: JSON.stringify(page(filtered, params), null, 2) }] };
     }
 );
 
 // Tool: annotate_finding
 server.tool(
     'annotate_finding',
-    'Write annotations (findings, warnings, suggestions) for specific files and lines. Annotations are stored in .todo-tree/annotations.json and can be viewed by other tools or the VS Code extension.',
+    'Write annotations (findings, warnings, suggestions) for specific files and lines. Annotations are stored in .todo-tree/annotations.json and can be read from the annotations resource.',
     {
         root: z.string().optional().describe('Workspace root.'),
         annotations: z
             .array(
                 z.object({
                     file: z.string(),
-                    line: z.number(),
-                    column: z.number().optional(),
+                    line: z.number().int().positive(),
+                    column: z.number().int().positive().optional(),
                     message: z.string(),
                     severity: z.enum(['error', 'warning', 'information', 'hint']).optional(),
                     source: z.string().optional(),
@@ -207,7 +263,7 @@ server.tool(
     {
         root: z.string().optional().describe('Workspace root.'),
         baseBranch: z.string().optional().describe('Base branch to compare against. Auto-detected if omitted.'),
-        tags: z.array(z.string()).optional().describe('Tags to look for in the diff.'),
+        tags: z.array(z.string().min(1)).nonempty().optional().describe('Tags to look for in the diff.'),
         format: z.enum(['json', 'markdown']).optional().describe('Output format. Default json.'),
     },
     async (params) => {
@@ -215,9 +271,33 @@ server.tool(
         const config = getConfig(root);
         const tags = params.tags || config.tags;
         const baseBranch = params.baseBranch || (await getDefaultBaseBranch(root));
-        const report = await generateReport(root, baseBranch, tags);
+        const report = await generateReport(root, baseBranch, tags, config.caseSensitive);
         const content = params.format === 'markdown' ? formatMarkdown(report) : formatJson(report);
         return { content: [{ type: 'text', text: content }] };
+    }
+);
+
+server.tool(
+    'review_todo_changes',
+    'Check newly added, unfinished tasks in the staged Git index or on this branch against a query. Does not read unstaged worktree changes.',
+    {
+        root: z.string().optional(),
+        scope: z.enum(['staged', 'branch']),
+        baseBranch: z.string().optional(),
+        query: z
+            .string()
+            .optional()
+            .describe('Defaults to is:urgent is:overdue. Empty matches all unfinished additions.'),
+        max: z.number().int().nonnegative().optional(),
+    },
+    async ({ root: inputRoot, scope, baseBranch, query, max }) => {
+        const root = resolveRoot(inputRoot);
+        const { tags, caseSensitive } = getConfig(root);
+        const report =
+            scope === 'staged'
+                ? await stagedReport(root, tags, caseSensitive)
+                : await generateReport(root, baseBranch ?? (await getDefaultBaseBranch(root)), tags, caseSensitive);
+        return { content: [{ type: 'text', text: JSON.stringify(evaluate(report, query, max), null, 2) }] };
     }
 );
 
@@ -228,7 +308,7 @@ server.tool(
     {
         root: z.string().optional().describe('Workspace root.'),
         baseBranch: z.string().optional().describe('Base branch to compare against. Auto-detected if omitted.'),
-        tags: z.array(z.string()).optional().describe('Tags to include in branch diff analysis.'),
+        tags: z.array(z.string().min(1)).nonempty().optional().describe('Tags to include in branch diff analysis.'),
         excludeGlobs: z.array(z.string()).optional().describe('Additional scanner exclude globs.'),
         markdownOnly: z.boolean().optional().describe('Return only the Markdown checklist. Default false.'),
     },
@@ -240,7 +320,7 @@ server.tool(
 
         const baseBranch = params.baseBranch || (await getDefaultBaseBranch(root));
         const [debtReport, agentContext, changedFiles] = await Promise.all([
-            generateReport(root, baseBranch, config.tags),
+            generateReport(root, baseBranch, config.tags, config.caseSensitive),
             scanner.getAgentContext(root, config),
             getChangedFilesSinceBase(root, baseBranch),
         ]);
@@ -254,10 +334,10 @@ server.tool(
 server.resource(
     'agent-context',
     new ResourceTemplate('todo-tree://agent-context/{root}', { list: () => ({ resources: [] }) }),
-    async (uri, params) => {
-        const root = resolveRoot(typeof params.root === 'string' ? params.root : undefined);
-        const watcher = getWatcher(root);
-        const context = await watcher.getCachedContext();
+    async (uri) => {
+        const { root } = resourceKey(uri.href);
+        const context = await (watchers.get(root)?.watcher.getCachedContext() ??
+            scanner.getAgentContext(root, getConfig(root)));
         return {
             contents: [
                 {
@@ -274,10 +354,9 @@ server.resource(
 server.resource(
     'annotations',
     new ResourceTemplate('todo-tree://annotations/{root}', { list: () => ({ resources: [] }) }),
-    async (uri, params) => {
-        const root = resolveRoot(typeof params.root === 'string' ? params.root : undefined);
-        const watcher = getWatcher(root);
-        const annotations = watcher.getAnnotations();
+    async (uri) => {
+        const { root } = resourceKey(uri.href);
+        const annotations = loadAnnotations(root);
         return {
             contents: [
                 {
@@ -291,15 +370,16 @@ server.resource(
 );
 
 async function main() {
-    function shutdown(): void {
-        watchers.forEach((w) => w.stop());
+    async function shutdown() {
+        const active = Array.from(watchers.values());
+        watchers.clear();
         scanner.kill();
-        process.exit(0);
+        await Promise.allSettled(active.map((s) => s.watcher.stop()));
     }
 
-    process.on('SIGINT', shutdown);
-    process.on('SIGTERM', shutdown);
-
+    process.once('SIGINT', () => void server.close());
+    process.once('SIGTERM', () => void server.close());
+    server.server.onclose = () => void shutdown();
     const transport = new StdioServerTransport();
     await server.connect(transport);
 }

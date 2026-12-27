@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { scanWorkspace } from '../src/scanner.js';
-import { ScannerConfig } from '../src/config.js';
+import { loadConfig, ScannerConfig } from '../src/config.js';
 
 function config(scannerPath: string, tags: string[]): ScannerConfig {
     return {
@@ -23,8 +23,7 @@ describe('scanner concurrency', () => {
         const root = fs.mkdtempSync(path.join(os.tmpdir(), 'todo-tree-scanner-concurrency-'));
         try {
             fs.writeFileSync(path.join(root, 'a.js'), '// TODO one\n// FIXME two\n', 'utf8');
-            const exe = process.platform === 'win32' ? 'todo-scanner.exe' : 'todo-scanner';
-            const scannerPath = process.env.TODO_TREE_SCANNER_PATH || path.join(process.cwd(), '..', 'bin', exe);
+            const scannerPath = loadConfig(root).scannerPath;
             expect(fs.existsSync(scannerPath)).toBe(true);
 
             const [todoMatches, fixmeMatches] = await Promise.all([

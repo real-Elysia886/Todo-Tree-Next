@@ -1,6 +1,7 @@
 import { AgentContext, AgentTodoItem, TodoPriority } from './types.js';
-import { DebtItem, DebtReport } from './debtReport.js';
-import { execGit } from './git.js';
+import { DebtItem, DebtReport, debtMetadata, markdownText } from './debtReport.js';
+import { isOverdue, todayUtc, isUrgent, isDone } from '../../core/tasks.js';
+export { getChangedFilesSinceBase } from '../../core/review.js';
 
 export type BranchRiskLevel = 'low' | 'medium' | 'high';
 export type BranchRiskSeverity = 'info' | 'warning' | 'error';
@@ -37,29 +38,26 @@ export interface BranchTodoRiskReport {
     markdown: string;
 }
 
-export async function getChangedFilesSinceBase(root: string, baseBranch: string): Promise<string[]> {
-    const mergeBase = (await execGit(['merge-base', baseBranch, 'HEAD'], root)).trim();
-    const out = await execGit(['diff', '--name-only', mergeBase, 'HEAD', '--'], root);
-    return out
-        .split('\n')
-        .map((line) => line.trim())
-        .filter(Boolean);
-}
-
 export function createBranchTodoRisk(
     debtReport: DebtReport,
     agentContext: AgentContext,
     changedFiles: string[]
 ): BranchTodoRiskReport {
     const changed = new Set(changedFiles.map((file) => normalizePath(file)));
-    const addedHighPriority = debtReport.added.filter((item) => isHighPriorityText(item.text) || isRiskTag(item.tag));
-    const overdueItems = agentContext.items.filter((item) => isOverdue(item.dueDate));
-    const changedFileTodos = agentContext.items.filter((item) => changed.has(normalizePath(item.relativePath)));
+    const addedHighPriority = debtReport.added.filter(
+        (item) => !isDone(item) && (isUrgent(debtMetadata(item)) || isRiskTag(item.tag))
+    );
+    const highPrioritySet = new Set(addedHighPriority);
+    const today = todayUtc();
+    const overdueItems = agentContext.items.filter((item) => isOverdue(item, today));
+    const changedFileTodos = agentContext.items.filter(
+        (item) => !isDone(item) && changed.has(normalizePath(item.relativePath))
+    );
 
     const risks = dedupeRisks([
         ...addedHighPriority.map((item) => riskFromDebtItem(item, 'added-high-priority', 'error')),
         ...debtReport.added
-            .filter((item) => !addedHighPriority.includes(item))
+            .filter((item) => !isDone(item) && !highPrioritySet.has(item))
             .map((item) => riskFromDebtItem(item, 'added-todo', 'warning')),
         ...overdueItems.map((item) => riskFromAgentItem(item, 'overdue', 'error')),
         ...changedFileTodos.map((item) =>
@@ -92,7 +90,7 @@ export function createBranchTodoRisk(
 }
 
 function riskFromDebtItem(item: DebtItem, kind: BranchRiskKind, severity: BranchRiskSeverity): BranchRiskItem {
-    const priority = extractPriority(item.text);
+    const { priority } = debtMetadata(item);
     return {
         kind,
         severity,
@@ -146,7 +144,7 @@ function determineRiskLevel(
     if (highPriorityAdded > 0 || overdue > 0 || changedFileTodos.some((item) => item.priority === 'P0')) {
         return 'high';
     }
-    if (debtReport.summary.added > 0 || changedFileTodos.some((item) => item.priority === 'P1')) {
+    if (debtReport.added.some((item) => !isDone(item)) || changedFileTodos.some((item) => item.priority === 'P1')) {
         return 'medium';
     }
     return 'low';
@@ -156,7 +154,7 @@ export function formatBranchRiskMarkdown(report: BranchTodoRiskReport): string {
     const lines = [
         '# Branch TODO Risk',
         '',
-        `Branch: \`${report.currentBranch}\` vs \`${report.baseBranch}\``,
+        'Branch — ' + markdownText(report.currentBranch) + ' vs ' + markdownText(report.baseBranch),
         `Risk level: **${report.summary.riskLevel.toUpperCase()}**`,
         '',
         '| Metric | Count |',
@@ -179,7 +177,17 @@ export function formatBranchRiskMarkdown(report: BranchTodoRiskReport): string {
     report.risks.slice(0, 20).forEach((risk) => {
         const location = risk.line ? `${risk.file}:${risk.line}` : risk.file;
         const priority = risk.priority ? ` ${risk.priority}` : '';
-        lines.push(`- [ ] **${risk.severity.toUpperCase()}** \`${location}\` ${risk.tag}${priority} - ${risk.message}`);
+        lines.push(
+            '- [ ] **' +
+                risk.severity.toUpperCase() +
+                '** ' +
+                markdownText(location) +
+                ' ' +
+                markdownText(risk.tag) +
+                priority +
+                ' — ' +
+                markdownText(risk.message)
+        );
     });
 
     if (report.risks.length > 20) {
@@ -198,32 +206,8 @@ function isRiskTag(tag: string): boolean {
     return tag === 'FIXME' || tag === 'BUG';
 }
 
-function isHighPriorityText(text: string): boolean {
-    return extractPriority(text) === 'P0' || extractPriority(text) === 'P1';
-}
-
-function extractPriority(text: string): TodoPriority | undefined {
-    const upper = text.toUpperCase();
-    const match = upper.match(/\bP[0-3]\b/);
-    if (match) return match[0] as TodoPriority;
-    if (upper.includes('TODO!')) return 'P0';
-    if (upper.includes('TODO?')) return 'P2';
-    return undefined;
-}
-
 function riskSeverityForPriority(priority: TodoPriority): BranchRiskSeverity {
     if (priority === 'P0') return 'error';
     if (priority === 'P1') return 'warning';
     return 'info';
-}
-
-function isOverdue(dueDate: string | undefined): boolean {
-    if (!dueDate || !/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) {
-        return false;
-    }
-    const today = new Date();
-    const yyyy = today.getUTCFullYear();
-    const mm = String(today.getUTCMonth() + 1).padStart(2, '0');
-    const dd = String(today.getUTCDate()).padStart(2, '0');
-    return dueDate < `${yyyy}-${mm}-${dd}`;
 }

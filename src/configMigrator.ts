@@ -200,7 +200,7 @@ export function checkForMarkdownUpgrade(ctx: MigrationContext): void {
     let message = 'Todo Tree: There is now an improved method of locating markdown TODOs.';
     const buttons: string[] = [MORE_INFO_BUTTON, NEVER_SHOW_AGAIN_BUTTON];
 
-    const defaultRegex = c.inspect('regex.regex')?.defaultValue;
+    const defaultRegex = c.inspect<string>('regex.regex')?.defaultValue;
     if (regex === defaultRegex) {
         message += ' Would you like to update your settings automatically?';
         buttons.unshift(YES_BUTTON);
@@ -213,11 +213,7 @@ export function checkForMarkdownUpgrade(ctx: MigrationContext): void {
         } else if (button === YES_BUTTON) {
             addTag('[ ]');
             addTag('[x]');
-            c.update(
-                'regex.regex',
-                '(//|#|<!--|;|/\\*|^|^[ \\t]*(-|\\d+.))\\s*($TAGS)',
-                vscode.ConfigurationTarget.Global
-            );
+            c.update('regex.regex', defaultRegex, vscode.ConfigurationTarget.Global);
         } else if (button === MORE_INFO_BUTTON) {
             vscode.env.openExternal(vscode.Uri.parse('https://github.com/Gruntfuggly/todo-tree#markdown-support'));
         } else if (button === NEVER_SHOW_AGAIN_BUTTON) {

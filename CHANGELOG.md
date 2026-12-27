@@ -1,5 +1,16 @@
 # Todo Tree Change Log
 
+## v1.2.0 · Unreleased
+
+- Add a bilingual task dashboard with search, scope switching, saved queries, pagination, keyboard navigation and Markdown export.
+- Add a quick picker, undoable priority and checkbox edits, a read-only index API and a JSON context preview.
+- Share query, protocol, tag expansion, Git diff and policy code across the extension and MCP package.
+- Read staged files by blob ID and stream patches line by line. Review unfinished additions in VS Code, MCP or the CLI with Markdown, JSON and SARIF output.
+- Publish scans by generation, retain the last successful index on failure and overlay open buffers by URI. Coalesce external file updates and isolate read-only report previews.
+- Defer Rust indexing until requested, reuse unchanged file records and batch Git history lookups for ranked context.
+- Add platform-specific VSIX verification, an isolated editor host suite and reproducible benchmarks.
+- Update MCP to 0.2.0 with pagination, scoped roots and subscriptions. Local launchers should use mcp/dist/mcp/src/index.js.
+
 ## v1.1.0 - 2026-05-26
 
 - Publish under the Todo Tree_Next marketplace identity.

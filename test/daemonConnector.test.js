@@ -9,7 +9,7 @@ function scannerAvailable() {
     return [
         path.join(__dirname, '..', 'scanner', 'target', 'release', exe),
         path.join(__dirname, '..', 'scanner', 'target', 'debug', exe),
-        path.join(__dirname, '..', 'bin', exe),
+        path.join(__dirname, '..', 'dist', 'bin', exe),
     ].some(fs.existsSync);
 }
 
@@ -114,6 +114,18 @@ QUnit.test('refreshes workspace cache before returning scan-workspace results', 
 
         assert.deepEqual(sortedFiles(before), ['a.js']);
         assert.deepEqual(sortedFiles(after), ['a.js', 'b.js']);
+        const file = path.join(root, 'a.js');
+        fs.writeFileSync(file, '// TODO six\n');
+        const updated = await connector.request(context(), options('TODO'), root, 'scan-file', { file });
+        assert.equal(updated.items.length, 1);
+        assert.ok(JSON.stringify(updated.items).includes('six'), 'same-length explicit edit replaces cached task');
+        fs.renameSync(file, path.join(root, 'moved.js'));
+        fs.rmSync(path.join(root, 'b.js'));
+        const renamed = await connector.request(context(), options('TODO'), root, 'scan-workspace', {});
+        assert.deepEqual(sortedFiles(renamed), ['moved.js']);
+        fs.writeFileSync(path.join(root, 'moved.js'), '// removed\n');
+        const empty = await connector.request(context(), options('TODO'), root, 'scan-workspace', {});
+        assert.equal(empty.items.length, 0);
     } finally {
         connector.cleanup();
         fs.rmSync(root, { recursive: true, force: true });

@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 
 export function addGlobs(source: Record<string, boolean>, target: string[], exclude: boolean): string[] {
     Object.keys(source).map(function (glob) {
-        if (source.hasOwnProperty(glob) && source[glob] === true) {
+        if (Object.hasOwn(source, glob) && source[glob] === true) {
             target = target.concat((exclude === true ? '!' : '') + glob);
         }
     });
@@ -20,8 +20,7 @@ export function buildGlobsForRipgrep(
     useBuiltInSearchExcludes: boolean,
     ignoreGitSubmodules: boolean
 ): string[] {
-    let globs: string[] = []
-        .concat(includeGlobs)
+    let globs: string[] = [...includeGlobs]
         .concat(tempIncludeGlobs)
         .concat(excludeGlobs.map((g) => `!${g}`))
         .concat(tempExcludeGlobs.map((g) => `!${g}`));

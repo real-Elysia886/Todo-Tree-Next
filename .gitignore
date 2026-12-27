@@ -15,3 +15,9 @@ scanner/target
 
 bench/corpus
 .claude
+
+output/playwright/
+.playwright-cli/
+
+/bin/
+*.tgz

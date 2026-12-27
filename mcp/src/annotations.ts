@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { randomUUID } from 'node:crypto';
 import { AgentAnnotation } from './types.js';
 
 interface AnnotationStore {
@@ -8,19 +9,21 @@ interface AnnotationStore {
 }
 
 function annotationPath(root: string): string {
-    return path.join(root, '.todo-tree', 'annotations.json');
+    const dir = path.join(root, '.todo-tree');
+    const file = path.join(dir, 'annotations.json');
+    for (const entry of [dir, file]) {
+        if (fs.lstatSync(entry, { throwIfNoEntry: false })?.isSymbolicLink())
+            throw new Error('Use a local annotation store within the workspace');
+    }
+    return file;
 }
 
 export function loadAnnotations(root: string): AnnotationStore {
     const filePath = annotationPath(root);
-    try {
-        if (fs.existsSync(filePath)) {
-            return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-        }
-    } catch {
-        // ignore parse errors
-    }
-    return { version: 1, annotations: [] };
+    if (!fs.existsSync(filePath)) return { version: 1, annotations: [] };
+    const data = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (data?.version !== 1 || !Array.isArray(data.annotations)) throw new Error('Unknown annotation store format');
+    return data;
 }
 
 function saveAnnotations(root: string, store: AnnotationStore): void {
@@ -29,9 +32,13 @@ function saveAnnotations(root: string, store: AnnotationStore): void {
     if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
     }
-    const tmpPath = filePath + '.tmp';
-    fs.writeFileSync(tmpPath, JSON.stringify(store, null, 2), 'utf8');
-    fs.renameSync(tmpPath, filePath);
+    const tmpPath = filePath + '.' + randomUUID() + '.tmp';
+    try {
+        fs.writeFileSync(tmpPath, JSON.stringify(store, null, 2), { encoding: 'utf8', flag: 'wx' });
+        fs.renameSync(tmpPath, filePath);
+    } finally {
+        fs.rmSync(tmpPath, { force: true });
+    }
 }
 
 export function addAnnotations(root: string, annotations: AgentAnnotation[]): number {

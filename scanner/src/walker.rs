@@ -2,7 +2,6 @@ use crate::config::ScannerConfig;
 use anyhow::{Context, Result};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use ignore::WalkBuilder;
-use rayon::prelude::*;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -21,7 +20,7 @@ impl FileWalker {
         })
     }
 
-    pub fn collect_files(&self, config: &ScannerConfig) -> Vec<PathBuf> {
+    pub fn collect_files(&self, config: &ScannerConfig) -> Vec<ignore::DirEntry> {
         let mut builder = WalkBuilder::new(&self.root);
         builder
             .standard_filters(true)
@@ -29,14 +28,24 @@ impl FileWalker {
             .git_ignore(true)
             .git_exclude(true)
             .git_global(true)
-            .follow_links(false);
+            .follow_links(false)
+            // Avoid walking dependency/build trees just to drop every file afterwards.
+            .filter_entry(|entry| {
+                if entry.depth() == 0 || !entry.file_type().is_some_and(|kind| kind.is_dir()) {
+                    return true;
+                }
+                match entry.file_name().to_str() {
+                    Some(".git" | "node_modules") => false,
+                    Some("target" | "dist") => entry.depth() != 1,
+                    _ => true,
+                }
+            });
 
         builder
             .build()
             .filter_map(Result::ok)
             .filter(|entry| entry.file_type().map(|ft| ft.is_file()).unwrap_or(false))
-            .map(|entry| entry.into_path())
-            .filter(|path| self.is_included(path))
+            .filter(|entry| self.is_included(entry.path()))
             .collect()
     }
 
@@ -62,27 +71,18 @@ impl FileWalker {
     }
 }
 
-pub fn readable_text_files(paths: Vec<PathBuf>, max_file_size: u64) -> Vec<(PathBuf, String)> {
-    paths
-        .into_par_iter()
-        .filter_map(|path| {
-            let metadata = fs::metadata(&path).ok()?;
-            if metadata.len() > max_file_size {
-                return None;
-            }
-            let content = fs::read_to_string(&path).ok()?;
-            Some((path, content))
-        })
-        .collect()
-}
-
 pub fn read_single_file(path: &Path, max_file_size: u64) -> Result<Option<String>> {
     let metadata = fs::metadata(path)
         .with_context(|| format!("failed to read file metadata {}", path.display()))?;
     if metadata.len() > max_file_size {
         return Ok(None);
     }
+    read_text(path)
+}
+
+pub fn read_text(path: &Path) -> Result<Option<String>> {
     match fs::read_to_string(path) {
+        Ok(content) if content.as_bytes().contains(&0) => Ok(None),
         Ok(content) => Ok(Some(content)),
         Err(error) if error.kind() == std::io::ErrorKind::InvalidData => Ok(None),
         Err(error) => Err(error).with_context(|| format!("failed to read file {}", path.display())),
@@ -107,8 +107,6 @@ fn normalize(path: &Path) -> String {
 fn normalize_glob(glob: &str) -> String {
     glob.replace('\\', "/")
 }
-
-
 
 #[cfg(test)]
 mod tests {
@@ -138,9 +136,8 @@ mod tests {
         fs::write(&small, "// TODO small").unwrap();
         fs::write(&large, "x".repeat(2048) + "\n// TODO large").unwrap(); // > 1KB
 
-        let results = readable_text_files(vec![small.clone(), large.clone()], 1024);
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].0, small);
+        assert!(read_single_file(&small, 1024).unwrap().is_some());
+        assert!(read_single_file(&large, 1024).unwrap().is_none());
     }
 
     #[test]
@@ -150,12 +147,13 @@ mod tests {
         let txt = dir.path().join("text.js");
 
         // Non-UTF-8 content that will cause read_to_string to fail
-        fs::write(&bin, &[0xFF, 0xFE, 0x80, 0x81, 0x82, 0x83]).unwrap();
+        fs::write(&bin, [0xFF, 0xFE, 0x80, 0x81, 0x82, 0x83]).unwrap();
         fs::write(&txt, "// TODO text file").unwrap();
 
-        let results = readable_text_files(vec![bin, txt.clone()], 1024 * 1024);
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].0, txt);
+        assert!(read_single_file(&bin, 1024).unwrap().is_none());
+        fs::write(&bin, b"data\0// TODO binary").unwrap();
+        assert!(read_single_file(&bin, 1024).unwrap().is_none());
+        assert!(read_single_file(&txt, 1024).unwrap().is_some());
     }
 
     #[test]
@@ -185,8 +183,9 @@ mod tests {
         let walker = FileWalker::new(root, &config).unwrap();
         let files = walker.collect_files(&config);
 
-        let file_names: Vec<String> = files.iter()
-            .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
+        let file_names: Vec<String> = files
+            .iter()
+            .map(|p| p.file_name().to_string_lossy().to_string())
             .collect();
 
         assert!(file_names.contains(&"main.js".to_string()));

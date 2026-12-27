@@ -1,75 +1,112 @@
-// Run comparative benchmarks: Rust scanner vs ripgrep
-const { execFileSync } = require('child_process');
-const path = require('path');
-const fs = require('fs');
+// One fresh daemon per sample. Process startup and JSON decoding are included.
+const { spawn } = require('node:child_process');
+const { createInterface } = require('node:readline');
+const assert = require('node:assert/strict');
+const os = require('node:os');
+const fs = require('node:fs');
+const path = require('node:path');
+const { performance } = require('node:perf_hooks');
+const generate = require('./generate-corpus');
+const config = require('./config.json');
 
-const CORPUS = path.join(__dirname, 'corpus');
-const CONFIG = path.join(__dirname, 'config.json');
-const SCANNER = path.join(__dirname, '..', 'bin', 'todo-scanner.exe');
-const ITERATIONS = 5;
+const exe = process.platform === 'win32' ? 'todo-scanner.exe' : 'todo-scanner';
+const candidate = path.resolve(__dirname, '../scanner/target/release', exe);
+const binaries = { candidate };
+if (process.env.BASELINE) binaries.baseline = path.resolve(process.env.BASELINE);
+const iterations = Number(process.env.ROUNDS || 15);
+assert(Number.isSafeInteger(iterations) && iterations > 0, 'ROUNDS must be a positive integer');
+for (const file of Object.values(binaries)) assert(fs.existsSync(file), 'Build this scanner first: ' + file);
 
-if (!fs.existsSync(CORPUS)) {
-    console.log('Generating corpus...');
-    execFileSync('node', [path.join(__dirname, 'generate-corpus.js')]);
-}
-
-function timeMs(fn) {
-    const start = process.hrtime.bigint();
-    fn();
-    return Number(process.hrtime.bigint() - start) / 1e6;
-}
-
-function runScanner(cmd, args) {
-    return execFileSync(SCANNER, [cmd, ...args], { maxBuffer: 50 * 1024 * 1024 }).toString();
-}
-
-// --- Full workspace scan ---
-const workspaceTimes = [];
-let scanResult;
-for (let i = 0; i < ITERATIONS; i++) {
-    const t = timeMs(() => {
-        scanResult = runScanner('scan-workspace', ['--root', CORPUS, '--config', CONFIG]);
-    });
-    workspaceTimes.push(t);
-}
-const parsed = JSON.parse(scanResult);
-
-// --- Single file scan ---
-const sampleFile = path.join(CORPUS, 'src', 'mod0', 'file_0.js');
-const fileTimes = [];
-for (let i = 0; i < ITERATIONS; i++) {
-    const t = timeMs(() => {
-        runScanner('scan-file', ['--root', CORPUS, '--file', sampleFile, '--config', CONFIG]);
-    });
-    fileTimes.push(t);
-}
-
-// --- Ripgrep comparison ---
-let rgTimes = [];
-try {
-    const rgPath = require(path.join(__dirname, '..', 'node_modules', 'vscode-ripgrep', 'lib', 'index.js')).rgPath;
-    for (let i = 0; i < ITERATIONS; i++) {
-        const t = timeMs(() => {
-            execFileSync(rgPath, ['--json', '-e', 'TODO|FIXME|BUG|HACK', CORPUS], { maxBuffer: 50 * 1024 * 1024 });
-        });
-        rgTimes.push(t);
+function verify(result, single) {
+    assert.equal(result.scanned_files, single ? 1 : 5000);
+    assert.equal(result.total_items, single ? 1 : 500);
+    assert.equal(result.items.length, result.total_items);
+    const seen = new Set();
+    for (const row of result.items) {
+        const id = Number(path.basename(row.file).match(/^file_(\d+)\.js$/)[1]);
+        assert(id >= 0 && id < (single ? 1 : 5000) && id % 10 === 0 && !seen.has(id));
+        seen.add(id);
+        assert.equal(row.line, (id % 100) + 1);
+        assert.equal(row.tag, ['TODO', 'FIXME', 'BUG', 'HACK'][(id / 10) % 4]);
+        assert.equal(row.priority, 'P1');
+        assert.equal(row.assignee, 'dev');
     }
-} catch (e) {
-    rgTimes = [0, 0, 0, 0, 0];
-    console.log('ripgrep not available, skipping comparison');
 }
 
-function avg(arr) { return arr.reduce((a, b) => a + b, 0) / arr.length; }
-function min(arr) { return Math.min(...arr); }
+async function sample(binary, root, single) {
+    const start = performance.now();
+    const proc = spawn(binary, ['daemon'], { windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] });
+    const deadline = setTimeout(() => proc.kill(), 60000);
+    const lines = createInterface({ input: proc.stdout })[Symbol.asyncIterator]();
+    const file = path.join(root, 'src/mod0/file_0.js');
+    async function send(id, method, params) {
+        proc.stdin.write(JSON.stringify({ id, method, params }) + '\n');
+        const { value, done } = await lines.next();
+        assert(!done, 'Daemon stopped before replying');
+        const reply = JSON.parse(value);
+        if (reply.error) throw new Error(reply.error);
+        assert.equal(reply.id, id);
+        return reply.result;
+    }
+    try {
+        await send(1, 'initialize', { root, config });
+        const first = await send(2, single ? 'scan-file' : 'scan-workspace', single ? { file } : {});
+        const elapsed = performance.now() - start;
+        verify(first, single);
+        if (single) return { first_file_ms: elapsed };
+        const warm = performance.now();
+        const again = await send(3, 'scan-workspace', {});
+        const warmElapsed = performance.now() - warm;
+        verify(again, false);
+        return { first_workspace_ms: elapsed, repeat_workspace_ms: warmElapsed };
+    } finally {
+        clearTimeout(deadline);
+        proc.stdin.end();
+        proc.kill();
+    }
+}
 
-const results = {
-    corpus: { files: parsed.scanned_files, todos: parsed.total_items },
-    workspace_scan: { avg_ms: avg(workspaceTimes).toFixed(1), min_ms: min(workspaceTimes).toFixed(1) },
-    single_file_scan: { avg_ms: avg(fileTimes).toFixed(2), min_ms: min(fileTimes).toFixed(2) },
-    ripgrep_scan: { avg_ms: avg(rgTimes).toFixed(1), min_ms: min(rgTimes).toFixed(1) },
-    improvement: rgTimes[0] > 0 ? (avg(rgTimes) / avg(workspaceTimes)).toFixed(1) + 'x' : 'N/A'
-};
-
-console.log(JSON.stringify(results, null, 2));
-fs.writeFileSync(path.join(__dirname, 'results.json'), JSON.stringify(results, null, 2));
-console.log('\nResults saved to bench/results.json');
+async function main() {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'todo-tree-bench-'));
+    const results = {
+        platform: process.platform,
+        arch: process.arch,
+        threads: os.cpus().length,
+        node: process.version,
+        files: 5000,
+        tasks: 500,
+        iterations,
+        warmup: 1,
+    };
+    try {
+        generate(root);
+        for (let i = -1; i < iterations; i++) {
+            const order = Object.entries(binaries);
+            if (i % 2 === 0) order.reverse();
+            for (const [name, binary] of order) {
+                const run = { ...(await sample(binary, root, true)), ...(await sample(binary, root, false)) };
+                if (i < 0) continue;
+                results[name] ??= {};
+                for (const [key, ms] of Object.entries(run)) (results[name][key] ??= []).push(+ms.toFixed(2));
+            }
+        }
+        for (const name of Object.keys(binaries)) {
+            for (const [key, values] of Object.entries(results[name])) {
+                const sorted = [...values].sort((a, b) => a - b);
+                const percentile = (p) => sorted[Math.ceil(p * sorted.length) - 1];
+                results[name][key] = { p50: percentile(0.5), p95: percentile(0.95), samples: values };
+            }
+        }
+        const json = JSON.stringify(results, null, 2) + '\n';
+        if (process.env.BENCH_OUTPUT) fs.writeFileSync(process.env.BENCH_OUTPUT, json);
+        process.stdout.write(json);
+    } finally {
+        if (path.dirname(root) === path.resolve(os.tmpdir()) && path.basename(root).startsWith('todo-tree-bench-')) {
+            fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+        }
+    }
+}
+main().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});

@@ -1,6 +1,8 @@
+import { defaultRegex } from '../../core/pattern.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { z } from 'zod';
 import { fileURLToPath } from 'url';
 
 export interface ScannerConfig {
@@ -16,7 +18,7 @@ export interface ScannerConfig {
 
 const DEFAULT_CONFIG: ScannerConfig = {
     tags: ['BUG', 'HACK', 'FIXME', 'TODO', 'XXX', '[ ]', '[x]'],
-    regex: '(//|#|<!--|;|/\\*|^|^[ \\t]*(-|\\d+.))\\s*($TAGS)',
+    regex: defaultRegex,
     caseSensitive: true,
     excludeGlobs: ['**/node_modules/*/**'],
     includeGlobs: [],
@@ -31,25 +33,47 @@ function executableName(): string {
 
 function candidateScannerPaths(): string[] {
     const exe = executableName();
-    const mcpDir = path.dirname(fileURLToPath(import.meta.url));
-
-    return [
-        path.join(mcpDir, '..', 'bin', exe),
-        path.join(mcpDir, '..', '..', 'bin', exe),
-        path.join(process.cwd(), 'bin', exe),
-        path.join(process.cwd(), 'scanner', 'target', 'release', exe),
-        path.join(process.cwd(), 'scanner', 'target', 'debug', exe),
-    ];
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    // Resolve relative to the installed package, never a binary in the client's working directory.
+    const packageDir = path.resolve(
+        dir,
+        path.basename(path.dirname(dir)) === 'mcp' && path.basename(path.resolve(dir, '../..')) === 'dist'
+            ? '../../..'
+            : '..'
+    );
+    const repo = path.dirname(packageDir);
+    const candidates = [path.join(packageDir, 'bin', exe)];
+    if (path.basename(packageDir) === 'mcp' && fs.existsSync(path.join(repo, 'scanner', 'Cargo.toml'))) {
+        candidates.push(
+            path.join(repo, 'scanner', 'target', 'release', exe),
+            path.join(repo, 'scanner', 'target', 'debug', exe),
+            path.join(repo, 'dist', 'bin', exe)
+        );
+    }
+    return candidates;
 }
 
 function findScannerPath(): string {
     const envPath = process.env.TODO_TREE_SCANNER_PATH;
-    if (envPath && fs.existsSync(envPath)) {
-        return envPath;
+    if (envPath) {
+        if (!fs.existsSync(envPath)) throw new Error('TODO_TREE_SCANNER_PATH does not exist: ' + envPath);
+        return path.resolve(envPath);
     }
 
     return candidateScannerPaths().find((p) => fs.existsSync(p)) || '';
 }
+
+const configFileSchema = z
+    .object({
+        tags: z.array(z.string().trim().min(1)).min(1),
+        regex: z.string().min(1),
+        caseSensitive: z.boolean(),
+        excludeGlobs: z.array(z.string()),
+        includeGlobs: z.array(z.string()),
+        includeHiddenFiles: z.boolean(),
+        maxFileSize: z.number().int().positive().safe(),
+    })
+    .partial();
 
 function loadConfigFile(root: string): Partial<ScannerConfig> {
     const candidates: Array<{ path: string; required: boolean }> = [
@@ -72,7 +96,7 @@ function loadConfigFile(root: string): Partial<ScannerConfig> {
 
         try {
             const raw = fs.readFileSync(candidate.path, 'utf8');
-            return JSON.parse(raw);
+            return configFileSchema.parse(JSON.parse(raw.replace(/^\uFEFF/, '')));
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             throw new Error(`Failed to load Todo Tree config ${candidate.path}: ${message}`);

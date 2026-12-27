@@ -1,8 +1,6 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 
-import * as searchResults from './searchResults';
-
 const SCAN_MODE_WORKSPACE_AND_OPEN_FILES = 'workspace';
 const SCAN_MODE_CURRENT_FILE = 'current file';
 const SCAN_MODE_WORKSPACE_ONLY = 'workspace only';
@@ -14,11 +12,9 @@ interface FileWatcherConfig {
 
 interface FileWatcherOptions {
     config: FileWatcherConfig;
-    provider: {
-        clear: (workspaceFolders: readonly vscode.WorkspaceFolder[] | undefined) => void;
-        remove: (callback: (() => void) | null, uri: vscode.Uri) => void;
-    };
-    openDocuments: Record<string, vscode.TextDocument>;
+    removeFile(uri: vscode.Uri): void;
+    forgetFile(uri: vscode.Uri): void;
+    rebuild(): void;
     getSelectedDocument: () => string | undefined;
     setSelectedDocument: (value: string | undefined) => void;
     showInTree: (uri: vscode.Uri) => void;
@@ -27,8 +23,7 @@ interface FileWatcherOptions {
     isIncluded: (uri: vscode.Uri) => boolean;
     updateInformation: () => void;
     documentChanged: (document: vscode.TextDocument | undefined) => void;
-    refreshTree: () => void;
-    getRootFolders: () => string[];
+    getRootFolders: () => string[] | undefined;
     searchWorkspaces: (list: string[]) => void;
 }
 
@@ -36,11 +31,8 @@ export function register(context: vscode.ExtensionContext, options: FileWatcherO
     context.subscriptions.push(
         vscode.window.onDidChangeActiveTextEditor((e) => {
             if (e && e.document) {
-                options.openDocuments[e.document.uri.toString()] = e.document;
-
                 if (options.config.scanMode() === SCAN_MODE_CURRENT_FILE) {
-                    options.provider.clear(vscode.workspace.workspaceFolders);
-                    options.refreshFile(e.document);
+                    options.rebuild();
                 }
 
                 if (
@@ -78,7 +70,6 @@ export function register(context: vscode.ExtensionContext, options: FileWatcherO
         vscode.workspace.onDidOpenTextDocument((document) => {
             if (options.shouldRefreshFile()) {
                 if (options.config.isValidScheme(document.uri)) {
-                    options.openDocuments[document.uri.toString()] = document;
                     options.refreshFile(document);
                 }
             }
@@ -87,15 +78,7 @@ export function register(context: vscode.ExtensionContext, options: FileWatcherO
 
     context.subscriptions.push(
         vscode.workspace.onDidCloseTextDocument((document) => {
-            function removeFromTree(uri: vscode.Uri): void {
-                searchResults.remove(uri);
-                options.provider.remove(() => {
-                    options.refreshTree();
-                    options.updateInformation();
-                }, uri);
-            }
-
-            delete options.openDocuments[document.uri.toString()];
+            options.forgetFile(document.uri);
 
             if (
                 vscode.workspace.getConfiguration('todo-tree.tree').get('autoRefresh') === true &&
@@ -103,10 +86,10 @@ export function register(context: vscode.ExtensionContext, options: FileWatcherO
             ) {
                 if (options.config.isValidScheme(document.uri)) {
                     if (options.config.scanMode() !== SCAN_MODE_WORKSPACE_AND_OPEN_FILES) {
-                        removeFromTree(document.uri);
+                        options.removeFile(document.uri);
                     } else {
                         let keep = false;
-                        const tempSearchList = options.getRootFolders();
+                        const tempSearchList = options.getRootFolders() || [];
 
                         if (tempSearchList.length === 0) {
                             options.searchWorkspaces(tempSearchList);
@@ -119,7 +102,7 @@ export function register(context: vscode.ExtensionContext, options: FileWatcherO
                         });
 
                         if (!keep) {
-                            removeFromTree(document.uri);
+                            options.removeFile(document.uri);
                         }
                     }
                 }

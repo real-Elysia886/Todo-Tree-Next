@@ -1,31 +1,40 @@
-// See https://go.microsoft.com/fwlink/?LinkId=733558
-// for the documentation about the tasks.json format
 {
     "version": "2.0.0",
     "tasks": [
         {
-            "label": "ut",
-            "type": "shell",
-            "command": "qunit",
-            "presentation": {
-                "reveal": "always"
-            },
-            "problemMatcher": {
-                "owner": "ut",
-                "fileLocation": [
-                    "absolute"
-                ],
-                "pattern": {
-                    "regexp": "^.*\\((.*):(\\d+):(\\d+)\\)$",
-                    "file": 1,
-                    "line": 2,
-                    "column": 3
-                }
-            },
+            "label": "Build Todo Tree",
+            "dependsOrder": "sequence",
+            "dependsOn": [
+                "npm: scanner:build",
+                "npm: webpack"
+            ]
+        },
+        {
+            "type": "npm",
+            "script": "scanner:build",
+            "problemMatcher": [],
+            "group": "build"
+        },
+        {
+            "type": "npm",
+            "script": "webpack",
+            "problemMatcher": [],
+            "group": "build"
+        },
+        {
+            "type": "npm",
+            "script": "test",
+            "problemMatcher": [],
             "group": {
                 "kind": "test",
                 "isDefault": true
             }
+        },
+        {
+            "type": "npm",
+            "script": "verify",
+            "problemMatcher": [],
+            "group": "build"
         }
     ]
 }

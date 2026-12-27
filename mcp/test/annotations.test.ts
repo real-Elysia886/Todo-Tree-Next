@@ -15,6 +15,17 @@ describe('annotations', () => {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     });
 
+    it('does not overwrite a damaged or newer annotation store', () => {
+        const dir = path.join(tmpDir, '.todo-tree');
+        fs.mkdirSync(dir);
+        const file = path.join(dir, 'annotations.json');
+        for (const data of ['{', '{"version":2,"annotations":[]}']) {
+            fs.writeFileSync(file, data);
+            expect(() => clearAnnotations(tmpDir)).toThrow();
+            expect(fs.readFileSync(file, 'utf8')).toBe(data);
+        }
+    });
+
     it('loads empty annotations when no file exists', () => {
         const store = loadAnnotations(tmpDir);
         expect(store.version).toBe(1);

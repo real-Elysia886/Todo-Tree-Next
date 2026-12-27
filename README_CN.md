@@ -1,303 +1,88 @@
-<h1 align="center">
-  <br>
-  <img src="resources/todo-tree.png" alt="Todo Tree_Next" width="104">
-  <br>
-  Todo Tree_Next
-  <br>
-</h1>
+# Todo Tree Next
 
-<p align="center">
-  <strong>更快、更聪明的 VS Code TODO 树：TypeScript 模块化、Rust 扫描器、Git 感知和 AI Agent 上下文。</strong>
-</p>
+[English](README.md) · [架构设计](docs/REWRITE.md) · [性能实测](docs/BENCHMARK.md) · [MCP 与命令行](mcp/README.md)
 
-<p align="center">
-  <a href="README.md">English</a> ·
-  <a href="README_CN.md">中文</a> ·
-  <a href="docs/AGENT_INTERFACE.md">AI Agent 接口</a> ·
-  <a href="docs/BENCHMARK.md">性能报告</a>
-</p>
+在 VS Code 里按负责人和截止日期查找代码任务。提交前，单独检查这次暂存的内容，找出新增的高优先级或逾期任务。团队可以把同一条查询交给命令行和 MCP 客户端。
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Marketplace-Todo%20Tree__Next-007ACC?logo=visualstudiocode" alt="VS Code Marketplace">
-  <img src="https://img.shields.io/badge/Rust-scanner-orange?logo=rust" alt="Rust scanner">
-  <img src="https://img.shields.io/badge/TypeScript-modular-blue?logo=typescript" alt="TypeScript">
-  <img src="https://img.shields.io/badge/AI%20Agent-ready-6f42c1" alt="AI Agent ready">
-  <img src="https://img.shields.io/badge/tests-187%20passing-brightgreen" alt="Tests">
-</p>
+![中文任务面板，展示示例仓库、范围选择、优先级、截止日期和 Git 趋势](resources/inbox-cn.png)
 
-<p align="center">
-  <img src="resources/screenshot.png" alt="Todo Tree_Next screenshot" width="860">
-</p>
+## 两分钟上手
 
-## 为什么选择 Todo Tree_Next
+在 [GitHub Actions](https://github.com/real-Elysia886/Todo-Tree-Next/actions/workflows/ci.yml) 打开最近一次成功的 `main` 构建。在 Artifacts 中下载并解压对应平台的安装包，或选择 `todo-tree-next-demo`，直接用浏览器打开 `demo.html` 体验中文示例。
 
-Todo Tree_Next 保留 Todo Tree 熟悉的使用体验，同时把它升级为现代项目维护入口：
+1. 在 VS Code 1.120 或更高版本中运行「扩展 · 从 VSIX 安装」，选择与操作系统和 CPU 匹配的安装包。扩展自带本平台 Rust 扫描器，使用 Git 功能还需安装 Git。
+2. 打开项目文件夹，把下面的任务写进测试文件。默认范围会合并磁盘扫描和已打开文档中的最新内容。
 
-- 在大型工作区快速发现 TODO、FIXME、BUG、Markdown 任务和自定义标签。
-- 使用 Rust 原生扫描器提升速度，并保留 ripgrep 作为回退方案。
-- 识别优先级、负责人、标签、截止日期、Git 状态和分支级 TODO 债务。
-- 用仪表盘查看 TODO 分布、趋势和扫描控制。
-- 向 AI Code 工具暴露结构化 TODO 上下文，并允许 Agent 把分析结果标注回 VS Code。
+```ts
+// TODO P1 给登录接口补充限流测试 @lin #auth
+// FIXME P2 处理重复回调 @chen #payments due:2030-09-01
+```
 
-## 功能速览
+3. 在命令面板运行 **Todo Tree · 打开任务面板**，输入 `is:active owner:lin label:auth`。按 `/` 聚焦搜索，按方向键选择结果，回车打开源文件。可以收藏查询、同步到侧栏、复制全部匹配项为 Markdown 清单。
+4. 在源文件的任务行按 `Ctrl+.`（macOS 为 `⌘.`），选择优先级。Markdown 清单支持勾选和重新打开。修改可撤销，文件由你决定何时保存。
+5. 保存并暂存该文件，再把工作副本中的 P1 改成 P3。运行 **Todo Tree · 扫描暂存文件**，点击结果会打开只读的 P1 版本。运行 **审查暂存区新增任务** 可查看新增风险和完整差异报告。扩展不会替你提交。
+6. 保存并重新暂存 P3，再次审查。默认规则下，第一条任务不再触发提醒。如果有其他逾期或高优先级任务，报告仍会列出它们。
 
-| 能力 | 你会得到什么 |
+默认开启 `todo-tree.tree.autoRefresh`。终端或编程助手改动工作区文件时，扩展会合并连续的文件事件后重新扫描。暂存快照不会随工作副本变化，重新暂存后可点击面板的刷新按钮。
+
+只想快速跳转时，运行 **快速查找任务**。树形、平铺、仅标签、子标签分组和编辑器高亮仍可使用。
+
+## 怎么选扫描范围
+
+| 场景 | 读取的数据 |
 | --- | --- |
-| 快速扫描 | Rust 工作区扫描器、文件级增量刷新、最大文件大小保护 |
-| 丰富元数据 | `P0`-`P3`、`TODO!`、`TODO?`、`@负责人`、`due:YYYY-MM-DD`、`#标签` |
-| 智能过滤 | `tag:TODO path:src priority:P0 status:open` 等结构化查询 |
-| Markdown 任务 | 原生识别 `- [ ]`、`- [x]`、编号任务和普通代码注释 |
-| Git 工作流 | 扫描 changed/staged 文件，导出分支 TODO 债务报告 |
-| 仪表盘 | 统计、图表、趋势、扫描器控制、过滤控制和 Git 操作 |
-| AI Agent 接口 | `getAgentContext`、`annotateAgentFinding`、`agent-context` CLI JSON |
-| 原有兼容 | 树视图、高亮、导出、状态栏、分组和跳转能力继续可用 |
+| 工作区 | 依照 `todo-tree.tree.scanMode` 扫描工作区、打开的文档或当前文件。默认合并打开的文档 |
+| 变更文件 | Git 状态中发生变化且仍存在的文件，包含未跟踪文件，读取磁盘内容 |
+| 暂存文件 | Git 索引中新增或修改的文件全文，按对象 ID 定位，只读打开 |
+| 审查暂存区新增任务 | `git diff --cached` 中的增删行。只对新增且未完成的任务执行规则 |
+| 导出分支任务报告 | 指定基准分支与 HEAD 的共同祖先到 HEAD 的已提交差异。可选 Markdown 或 JSON |
 
-## 安装
+## 查询速查
 
-1. 下载或构建 `.vsix`。
-2. 打开 VS Code 扩展面板。
-3. 点击 `...` > `Install from VSIX...`。
-4. 选择生成的安装包。
+不同字段取交集，同一字段多次出现取并集。空格分隔的普通词都要匹配。前缀 `-` 表示排除，短语用引号包起来。默认查询忽略大小写，标签扫描默认区分大小写。
 
-## 常用命令
-
-```text
-Todo Tree: Refresh
-Todo Tree: Open Dashboard
-Todo Tree: Scan Changed Files
-Todo Tree: Scan Staged Files
-Todo Tree: Export TODO Debt Report
-Todo Tree: Get Agent TODO Context
-Todo Tree: Clear Agent Annotations
-```
-
-## 智能过滤
-
-可以混合普通文本和字段查询：
-
-```text
-auth
-tag:TODO
-path:src
-file:README.md
-text:refactor
-priority:P0
-status:open
-tag:FIXME path:src priority:P1
-```
-
-| 字段 | 匹配内容 |
+| 查询 | 用途 |
 | --- | --- |
-| `tag` | `TODO`、`FIXME`、`BUG`、`[ ]`、`[x]`、自定义标签 |
-| `path` | 完整文件路径 |
-| `file` | 文件名 |
-| `text` | TODO 内容 |
-| `priority` | `P0`、`P1`、`P2`、`P3`、`none` |
-| `status` | Markdown 任务状态：`open` 或 `done` |
+| `is:urgent is:overdue` | 未完成的 P0、P1 或逾期项 |
+| `is:active owner:lin -path:vendor` | Lin 负责且不在 vendor 路径中的未完成项 |
+| `is:unassigned label:api` | 缺少负责人且带有 #api 的任务 |
+| `tag:FIXME tag:BUG file:auth text:"refresh token"` | 在文件名和正文中定位问题 |
+| `priority:P2 due:upcoming` | 有未来截止日期的未完成 P2 |
+| `status:open`、`status:done` | 对应 Markdown 的 `[ ]` 与 `[x]`。普通注释的状态为 `unknown` |
 
-## 优先级与元数据
+支持 `P0` 至 `P3`、`TODO!`（P0）、`TODO?`（P2）、`@负责人`、`#标签` 和 `due:YYYY-MM-DD`。按 UTC 日历日判断逾期，当天到期不算逾期。`is:active` 包括普通注释与未勾选项。`due:today`、`due:none`、`owner:none` 和具体日期也可直接使用。
 
-```javascript
-// TODO:P0 修复认证漏洞 @alice due:2026-06-01 #security
-// FIXME:P1 内存泄漏 @bob #backend
-// TODO! 紧急任务      -> P0
-// TODO? 需要讨论      -> P2
+## 提交审查和 CI
+
+默认规则是 `is:urgent is:overdue`，允许数量为 0。删除旧任务不能抵消新增风险。可在设置里修改 `todo-tree.review.query` 和 `todo-tree.review.max`，空查询匹配所有未完成的新增任务。
+
+```sh
+npm ci --prefix mcp
+npm run mcp:build
+npm run --silent review -- --staged
+npm run --silent review -- --base origin/main --query "is:urgent" --max 0 --format sarif > review.sarif
 ```
 
-扫描器会把这些提示转换为结构化数据，供树视图、仪表盘、导出、Git 报告和 AI Agent 接口使用。
+退出码 `0` 表示通过，`1` 表示超出阈值，`2` 表示参数、配置或 Git 操作失败。分支比较需要本地可解析的基准引用和共同历史。CLI 不依赖 VS Code 或 Rust，规则由命令行参数给出。要检查其他仓库可传 `--root`。详见 [MCP 与 CLI](mcp/README.md)。
 
-## 仪表盘与 Git
+## 从源码运行
 
-`Todo Tree: Open Dashboard` 是一个紧凑的控制中心：
+建议 Node.js 22.17+、npm、Git 与稳定版 Rust（含 rustfmt、Clippy）。在仓库根目录执行。
 
-- 标签和优先级分布
-- TODO 趋势图
-- 扫描器引擎切换：`auto`、`rust`、`ripgrep`
-- 扫描模式控制
-- 智能过滤输入
-- changed/staged 扫描快捷操作
-
-Git 相关命令可以帮助你在合并前检查 TODO 债务：
-
-```text
-Todo Tree: Scan Changed Files
-Todo Tree: Scan Staged Files
-Todo Tree: Export TODO Debt Report
+```sh
+npm ci
+npm ci --prefix mcp
+npm run verify
+npm run preview
+npm run package:vsix
 ```
 
-## AI Agent 接口
+- 在 VS Code 按 F5 启动扩展开发宿主。`npm run verify` 覆盖 Rust、TypeScript、ESLint、格式、QUnit、MCP 与打包前编译。
+- 本地打开 `output/playwright/demo.html` 或 `demo-light.html` 体验示例数据。点击「审查暂存区」再选择「模拟重新暂存 P3」，可观察默认规则从需要审查变为通过。示例在本地解析内置补丁，不读取你的工作区。
+- 将 `VSCODE_EXECUTABLE` 设为桌面版 VS Code 程序的绝对路径，运行 `npm run test:vsix` 可重新打包、验证内容并在单独的配置目录中对解包后的扩展执行集成测试。
+- 默认扫描引擎 `auto` 优先使用 Rust。没有可用扫描器或使用多行正则时可回退到 ripgrep。强制选择 `rust` 时会显示错误。默认文件大小上限为 1 MiB。
+- Git 历史与 Agent 上下文需要可信工作区。调用 MCP 后，客户端可以收到源码片段。详见 [Agent 接口](docs/AGENT_INTERFACE.md) 和 [兼容说明](docs/COMPATIBILITY.md)。
 
-Todo Tree_Next 会把 TODO 技术债暴露为机器可读的项目索引。AI Code 工具可以读取排序后的 TODO 上下文，也可以把审查结果、风险提示或建议动作写回 VS Code 临时诊断标注。
+## 来源与许可
 
-VS Code 命令接口：
-
-```javascript
-const context = await vscode.commands.executeCommand('todo-tree.getAgentContext');
-
-await vscode.commands.executeCommand('todo-tree.annotateAgentFinding', {
-  file: 'src/auth.ts',
-  line: 42,
-  column: 5,
-  severity: 'warning',
-  message: 'P0 TODO 涉及认证逻辑，合并前需要审查。'
-});
-
-await vscode.commands.executeCommand('todo-tree.clearAgentAnnotations');
-```
-
-CLI：
-
-```bash
-todo-scanner agent-context --root . --config todo-scanner-config.json
-```
-
-Agent 上下文包含文件路径、行列号、标签、优先级、负责人、截止日期、labels、Git 状态、近似历史年龄、上下文代码片段、推荐动作和推荐处理顺序。
-
-完整协议见：[docs/AGENT_INTERFACE.md](docs/AGENT_INTERFACE.md)
-
-## MCP Server
-
-MCP (Model Context Protocol) 服务器作为 `@real-elysia886/todo-tree-mcp` 独立发布。这样 VSIX 可以保持轻量，Claude Code、Codex CLI 等工具也无需依赖 VS Code 安装目录即可使用 TODO 智能能力。
-
-### 配置方法
-
-```json
-// .claude/settings.json
-{
-  "mcpServers": {
-    "todo-tree": {
-      "command": "npx",
-      "args": ["@real-elysia886/todo-tree-mcp", "path/to/workspace"],
-      "env": {
-        "TODO_TREE_SCANNER_PATH": "path/to/todo-scanner"
-      }
-    }
-  }
-}
-```
-
-或直接运行：
-
-```bash
-TODO_TREE_SCANNER_PATH=path/to/todo-scanner npx @real-elysia886/todo-tree-mcp path/to/workspace
-```
-
-### 可用工具
-
-| 工具 | 说明 |
-| --- | --- |
-| `scan_workspace` | 扫描工作区的 TODO/FIXME/BUG 注释 |
-| `scan_file` | 扫描单个文件 |
-| `get_agent_context` | 带优先级排名的 Agent 上下文，含 Git 状态、年龄分析和推荐操作 |
-| `filter_todos` | 结构化查询过滤（`tag:TODO path:src priority:P0`） |
-| `annotate_finding` | 将注解写入 `.todo-tree/annotations.json` |
-| `clear_annotations` | 清除注解，可按来源过滤 |
-| `get_debt_report` | TODO 债务报告（当前分支 vs 基准分支） |
-| `get_branch_todo_risk` | 面向 PR 的 TODO 风险摘要，包含新增债务、过期项和变更文件中的 TODO |
-
-### MCP 资源
-
-| 资源 | URI | 说明 |
-| --- | --- | --- |
-| Agent 上下文 | `todo-tree://agent-context/{root}` | 实时 TODO 上下文，文件变化时更新 |
-| 注解 | `todo-tree://annotations/{root}` | 当前注解 |
-
-### 配置
-
-MCP 服务器按以下优先级读取配置：
-
-1. 环境变量：`TODO_TREE_SCANNER_PATH`、`TODO_TREE_TAGS`、`TODO_TREE_EXCLUDE_GLOBS`
-2. 配置文件：工作区根目录下的 `.todo-tree/config.json`
-3. 默认值（与 VS Code 扩展一致）
-
-## 架构
-
-```text
-MCP 服务器（独立运行，无需 VS Code）
-  mcp/src/index.ts      MCP 服务器入口（stdio 传输）
-  mcp/src/scanner.ts    Rust CLI 子进程适配器
-  mcp/src/config.ts     配置（环境变量/文件/默认值）
-  mcp/src/annotations.ts  JSON 文件注解存储
-  mcp/src/debtReport.ts Git TODO 债务报告
-  mcp/src/filterQuery.ts  结构化过滤解析
-  mcp/src/watcher.ts    文件监听 + MCP 资源变更通知
-
-VS Code 插件层
-  extension.ts          插件入口和旧逻辑粘合层
-  scannerClient.ts      Rust CLI JSON 协议
-  agentInterface.ts     AI Agent 上下文和诊断标注
-  dashboard.ts          Webview 仪表盘
-  tree.ts               树视图数据提供器
-  filterQuery.ts        结构化过滤解析
-  gitScanner.ts         Git changed/staged 扫描
-  debtReport.ts         Git TODO 债务报告
-  constants.ts          共享常量（扫描模式、状态栏、按钮）
-  globUtils.ts          ripgrep glob 构建工具
-  config.ts             配置读取层（带缓存）
-  searchResults.ts      Map 索引的搜索结果存储
-
-Rust 扫描器
-  main.rs               scan-workspace、scan-file、agent-context、benchmark
-  walker.rs             感知 .gitignore 的文件遍历
-  matcher.rs            TODO 匹配和元数据提取
-  output.rs             JSON 输出结构
-```
-
-## 开发与打包
-
-```bash
-npm install
-npm run scanner:build
-npm run webpack
-npm test
-npm run lint:check
-npm run format:check
-npm run test:coverage
-cargo test --manifest-path scanner/Cargo.toml
-
-# MCP 服务器
-cd mcp && npm install && npm run build && npm test
-```
-
-打包：
-
-```bash
-npm run vscode:prepublish
-npx --yes @vscode/vsce package
-```
-
-测试覆盖：
-
-| 类型 | 数量 |
-| --- | ---: |
-| QUnit 测试 | 122 |
-| Rust 测试 | 38 |
-| MCP 测试 | 27 |
-| 总计 | 187 |
-
-## 配置
-
-```json
-{
-  "todo-tree.scanner.engine": "auto",
-  "todo-tree.scanner.path": "",
-  "todo-tree.scanner.maxFileSize": 1048576
-}
-```
-
-| 值 | 行为 |
-| --- | --- |
-| `auto` | 优先使用 Rust scanner，失败时回退到 ripgrep |
-| `rust` | 强制使用 Rust scanner |
-| `ripgrep` | 使用原 ripgrep 扫描方式 |
-
-## 更多文档
-
-- [重写说明](docs/REWRITE.md)
-- [功能兼容性](docs/COMPATIBILITY.md)
-- [AI Agent 接口](docs/AGENT_INTERFACE.md)
-- [性能报告](docs/BENCHMARK.md)
-
-## 许可证
-
-MIT。基于 Gruntfuggly 的原版 [Todo Tree](https://github.com/Gruntfuggly/todo-tree) 扩展。
+基于 Gruntfuggly 的 [Todo Tree](https://github.com/Gruntfuggly/todo-tree) 扩展继续开发。遵循 [MIT 许可](License.txt)。

@@ -1,5 +1,4 @@
 import * as vscode from 'vscode';
-require('regexp-match-indices').shim();
 
 import * as config from './config';
 import * as utils from './utils';
@@ -18,15 +17,16 @@ const lanes: Record<string, number | undefined> = {
 };
 
 const decorations: Record<string, TextEditorDecorationType[]> = {};
-const highlightTimer: Record<string, any> = {};
-let context: any;
+const highlightTimer: Record<string, NodeJS.Timeout> = {};
+let context: vscode.ExtensionContext;
 let debug: (text: string) => void;
 
-export function init(context_: any, debug_: (text: string) => void): void {
+export function init(context_: vscode.ExtensionContext, debug_: (text: string) => void): void {
     context = context_;
     debug = debug_;
     context.subscriptions.push({
         dispose() {
+            Object.values(highlightTimer).forEach((timer) => clearTimeout(timer));
             Object.keys(decorations).forEach(function (id) {
                 decorations[id].forEach(function (decoration) {
                     decoration.dispose();
@@ -80,8 +80,8 @@ export function getDecoration(tag: string): vscode.TextEditorDecorationType {
             darkBackgroundColour = new vscode.ThemeColor('editor.background');
         }
 
-        lightBackgroundColour = applyOpacity(lightBackgroundColour, opacity);
-        darkBackgroundColour = applyOpacity(darkBackgroundColour, opacity);
+        lightBackgroundColour = applyOpacity(lightBackgroundColour ?? backgroundColour, opacity);
+        darkBackgroundColour = applyOpacity(darkBackgroundColour ?? backgroundColour, opacity);
     }
 
     if (
@@ -109,20 +109,22 @@ export function getDecoration(tag: string): vscode.TextEditorDecorationType {
         darkForegroundColour = new vscode.ThemeColor('editor.background');
     }
 
-    let lane = getRulerLane(tag);
-    if (isNaN(parseInt(lane))) {
-        lane = lanes[lane.toLowerCase()];
-    }
-    const decorationOptions: any = {
+    const configuredLane = getRulerLane(tag);
+    const lane =
+        typeof configuredLane === 'number'
+            ? configuredLane
+            : (lanes[configuredLane.toLowerCase()] ?? Number(configuredLane));
+    const gutter = showInGutter(tag) ? icons.getIcon(context, tag, debug) : undefined;
+    const decorationOptions: vscode.DecorationRenderOptions = {
         borderRadius: getBorderRadius(tag),
         isWholeLine: getType(tag) === 'whole-line',
         fontWeight: getFontWeight(tag),
         fontStyle: getFontStyle(tag),
         textDecoration: getTextDecoration(tag),
-        gutterIconPath: showInGutter(tag) ? icons.getIcon(context, tag, debug) : undefined,
+        gutterIconPath: gutter && 'dark' in gutter ? gutter.dark : undefined,
     };
 
-    if (lane !== undefined) {
+    if (Number.isFinite(lane)) {
         let rulerColour = getRulerColour(tag, darkBackgroundColour ? darkBackgroundColour : 'editor.foreground');
         const rulerOpacity = getRulerOpacity(tag);
 
@@ -136,7 +138,11 @@ export function getDecoration(tag: string): vscode.TextEditorDecorationType {
         decorationOptions.overviewRulerLane = lane;
     }
 
-    decorationOptions.light = { backgroundColor: lightBackgroundColour, color: lightForegroundColour };
+    decorationOptions.light = {
+        gutterIconPath: gutter && 'light' in gutter ? gutter.light : undefined,
+        backgroundColor: lightBackgroundColour,
+        color: lightForegroundColour,
+    };
     decorationOptions.dark = { backgroundColor: darkBackgroundColour, color: darkForegroundColour };
 
     return vscode.window.createTextEditorDecorationType(decorationOptions);
@@ -146,8 +152,8 @@ function getRulerColour(tag: string, defaultColour: string | vscode.ThemeColor):
     return attributes.getAttribute(tag, 'rulerColour', defaultColour);
 }
 
-function getRulerLane(tag: string): any {
-    return attributes.getAttribute(tag, 'rulerLane', 4);
+function getRulerLane(tag: string): number | string {
+    return attributes.getAttribute<string | number>(tag, 'rulerLane', 4);
 }
 
 function getOpacity(tag: string): number {
@@ -182,7 +188,7 @@ function getType(tag: string): string {
     return attributes.getAttribute(
         tag,
         'type',
-        vscode.workspace.getConfiguration('todo-tree.highlights').get('highlight')
+        vscode.workspace.getConfiguration('todo-tree.highlights').get<string>('highlight', 'tag')
     );
 }
 
@@ -206,8 +212,9 @@ function highlight(editor?: vscode.TextEditor): void {
         documentHighlights[tag].push(decoration);
     }
 
-    var documentHighlights: Record<string, any[]> = {};
-    const subTagHighlights: Record<string, any[]> = {};
+    let tag: string;
+    const documentHighlights: Record<string, vscode.DecorationOptions[]> = Object.create(null);
+    const subTagHighlights: Record<string, vscode.DecorationOptions[]> = Object.create(null);
     const customHighlight = config.customHighlight();
 
     if (editor) {
@@ -223,12 +230,12 @@ function highlight(editor?: vscode.TextEditor): void {
 
         if (vscode.workspace.getConfiguration('todo-tree.highlights').get('enabled', true)) {
             const text = editor.document.getText();
-            const regex = utils.getRegexForEditorSearch(true);
+            const regex = utils.getRegexForEditorSearch(true, true);
             const subTagRegex = new RegExp(config.subTagRegex());
 
-            let match;
-            while ((match = regex.exec(text)) !== null) {
-                var tag = match[0];
+            for (const match of text.matchAll(regex)) {
+                if (!match[0].length) continue;
+                tag = match[0];
                 let offsetStart = match.index;
                 let offsetEnd = offsetStart + match[0].length;
                 const extracted = utils.extractTag(match[0]);
@@ -242,7 +249,7 @@ function highlight(editor?: vscode.TextEditor): void {
                 if (extracted.tag && extracted.tag.length > 0) {
                     const tagGroup = config.tagGroup(extracted.tag);
                     tag = tagGroup ? tagGroup : extracted.tag;
-                    offsetStart = match.index + extracted.tagOffset;
+                    offsetStart = match.index + (extracted.tagOffset ?? 0);
                     offsetEnd = offsetStart + extracted.tag.length;
                 } else {
                     offsetStart += match[0].search(/\S|$/);

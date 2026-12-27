@@ -18,7 +18,7 @@ export function validateColours(workspace: typeof vscode.workspace): string {
     });
 
     const config = vscode.workspace.getConfiguration('todo-tree.highlights');
-    const customHighlight = config.get<Record<string, any>>('customHighlight', {});
+    const customHighlight = config.get<Record<string, unknown>>('customHighlight', {});
     Object.keys(customHighlight).forEach((tag) => {
         attributeList.forEach((attribute) => {
             check('customHighlight.' + tag + '.' + attribute);
@@ -60,7 +60,7 @@ export function validateIconColours(workspace: typeof vscode.workspace): string 
     checkIconColour('defaultHighlight');
 
     const config = vscode.workspace.getConfiguration('todo-tree.highlights');
-    const customHighlight = config.get<Record<string, any>>('customHighlight', {});
+    const customHighlight = config.get<Record<string, unknown>>('customHighlight', {});
     Object.keys(customHighlight).forEach((tag) => {
         checkIconColour('customHighlight.' + tag);
     });

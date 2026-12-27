@@ -1,16 +1,18 @@
+import { showReport } from './reportPreview';
+import type { ScannerOptions } from './scannerOptions';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { AgentAnnotation, AgentContext, AgentTodoItem } from './types';
 
 interface ScannerClient {
-    enabled(context: vscode.ExtensionContext, options: any): boolean;
-    getAgentContext(context: vscode.ExtensionContext, root: string, options: any): Promise<AgentContext>;
+    enabled(context: vscode.ExtensionContext, options: ScannerOptions): boolean;
+    getAgentContext(context: vscode.ExtensionContext, root: string, options: ScannerOptions): Promise<AgentContext>;
 }
 
 interface AgentInterfaceOptions {
     context: vscode.ExtensionContext;
     getRootFolders: () => string[];
-    getOptions: (filename: string) => any;
+    getOptions: (filename: string) => ScannerOptions;
     scannerClient: ScannerClient;
     outputChannel?: { appendLine(text: string): void };
 }
@@ -27,6 +29,10 @@ export function registerCommands(options: AgentInterfaceOptions): vscode.Disposa
         vscode.commands.registerCommand('todo-tree.getAgentContext', (request?: { root?: string }) => {
             return getAgentContext(options, request);
         }),
+        vscode.commands.registerCommand('todo-tree.openAgentContext', async () => {
+            const result = await getAgentContext(options);
+            await showReport('todo-agent-context.json', JSON.stringify(result, null, 2));
+        }),
         vscode.commands.registerCommand('todo-tree.annotateAgentFinding', (input: AgentAnnotationInput) => {
             return annotateAgentFinding(input);
         }),
@@ -37,6 +43,7 @@ export function registerCommands(options: AgentInterfaceOptions): vscode.Disposa
 }
 
 async function getAgentContext(options: AgentInterfaceOptions, request?: { root?: string }): Promise<AgentContext> {
+    if (!vscode.workspace.isTrusted) throw new Error('Todo Tree: Agent context requires a trusted workspace.');
     const roots = request && request.root ? [request.root] : options.getRootFolders();
     if (roots.length === 0) {
         throw new Error('Todo Tree: No workspace folder available for Agent context.');

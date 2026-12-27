@@ -1,18 +1,19 @@
 {
   "name": "@real-elysia886/todo-tree-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "MCP server for TODO/FIXME scanning - AI agent interface for todo-tree-next",
   "license": "MIT",
   "type": "module",
   "bin": {
-    "todo-tree-mcp": "./dist/index.js"
+    "todo-tree-mcp": "dist/mcp/src/index.js",
+    "todo-tree-check": "dist/mcp/src/check.js"
   },
-  "main": "./dist/index.js",
+  "main": "./dist/mcp/src/index.js",
   "scripts": {
     "build": "tsc",
-    "start": "node dist/index.js",
+    "start": "node dist/mcp/src/index.js",
     "dev": "tsx src/index.ts",
-    "test": "vitest run",
+    "test": "npm run build && vitest run",
     "typecheck": "tsc --noEmit",
     "prepack": "npm run build",
     "pack:check": "npm pack --dry-run"
@@ -33,7 +34,11 @@
     "node": ">=18.0.0"
   },
   "files": [
-    "dist/",
-    "README.md"
+    "dist/mcp/src/*.js",
+    "dist/mcp/src/*.d.ts",
+    "dist/core/*.js",
+    "dist/core/*.d.ts",
+    "README.md",
+    "LICENSE"
   ]
 }

@@ -1,8 +1,9 @@
 import * as child_process from 'child_process';
 import * as fs from 'fs';
+import type { ScannerOptions } from './scannerOptions';
 import * as utils from './utils';
 
-let currentProcess: child_process.ChildProcess | undefined;
+const running = new Set<child_process.ChildProcess>();
 
 export class RipgrepError extends Error {
     stderr: string;
@@ -23,13 +24,16 @@ export class Match {
     constructor(matchText: string) {
         // Detect file, line number and column which is formatted in the
         // following format: {file}:{line}:{column}:{code match}
-        const regex = RegExp(/^(?<file>.*):(?<line>\d+):(?<column>\d+):(?<todo>.*)/);
+        const regex = RegExp(/^(?<file>.*?):(?<line>\d+):(?<column>\d+):(?<todo>.*)/);
 
         const match = regex.exec(matchText);
         if (match && match.groups) {
             this.fsPath = match.groups.file;
             this.line = parseInt(match.groups.line);
-            this.column = parseInt(match.groups.column);
+            this.column =
+                Buffer.from(match.groups.todo)
+                    .subarray(0, Number(match.groups.column) - 1)
+                    .toString().length + 1;
             this.match = match.groups.todo;
         } else // Fall back to old method
         {
@@ -65,13 +69,11 @@ function formatResults(stdout: string, multiline: boolean): Match[] {
         const regex = utils.getRegexForEditorSearch(true);
         const lines = stdout.split('\n');
 
-        let buffer: string[] = [];
         let matches: Match[] = [];
         let text = '';
 
         lines.forEach(function (line) {
             let resultMatch = new Match(line);
-            buffer.push(line);
             matches.push(resultMatch);
 
             text = text === '' ? resultMatch.match : text + '\n' + resultMatch.match;
@@ -82,7 +84,6 @@ function formatResults(stdout: string, multiline: boolean): Match[] {
                 matches.shift();
                 resultMatch.extraLines = matches;
                 results.push(resultMatch);
-                buffer = [];
                 matches = [];
                 text = '';
             }
@@ -94,7 +95,16 @@ function formatResults(stdout: string, multiline: boolean): Match[] {
     return stdout.split('\n').map((line) => new Match(line));
 }
 
-export function search(cwd: string, options: any): Promise<Match[]> {
+export interface SearchOptions extends ScannerOptions {
+    rgPath: string;
+    regex: string;
+    additional?: string;
+    maxBuffer?: number;
+    filename?: string;
+    patternFilePath?: string;
+}
+
+export function search(cwd: string, options: SearchOptions): Promise<Match[]> {
     function debug(text: string) {
         if (options.outputChannel) {
             const now = new Date();
@@ -122,14 +132,16 @@ export function search(cwd: string, options: any): Promise<Match[]> {
     const rgPath = options.rgPath;
 
     if (!fs.existsSync(rgPath)) {
-        return Promise.reject({ error: 'ripgrep executable not found (' + rgPath + ')' });
+        return Promise.reject(new Error('ripgrep not found. Configure todo-tree.ripgrep.ripgrep.'));
     }
     if (!fs.existsSync(cwd)) {
-        return Promise.reject({ error: 'root folder not found (' + cwd + ')' });
+        return Promise.reject(new Error('Root folder not found (' + cwd + ')'));
     }
 
     let args = ['--no-messages', '--vimgrep', '-H', '--column', '--line-number', '--color', 'never'];
     args = args.concat(splitArgs(options.additional || ''));
+    if (options.maxFileSize && !args.some((a) => a.startsWith('--max-filesize')))
+        args.push('--max-filesize', String(options.maxFileSize));
     if (options.multiline) {
         args.push('-U');
     }
@@ -168,7 +180,10 @@ export function search(cwd: string, options: any): Promise<Match[]> {
         // We'll explicitly give that here if a custom value is not provided.
         // Note that our options value is in KB, so we have to convert to bytes.
         const maxBuffer = (options.maxBuffer || 200) * 1024;
-        currentProcess = child_process.execFile(rgPath, args, { cwd, maxBuffer });
+        const currentProcess = child_process.execFile(rgPath, args, { cwd, maxBuffer, windowsHide: true });
+        running.add(currentProcess);
+        currentProcess.on('error', reject);
+        currentProcess.stdout?.setEncoding?.('utf8');
         let results = '';
 
         currentProcess.stdout!.on('data', function (data) {
@@ -185,11 +200,12 @@ export function search(cwd: string, options: any): Promise<Match[]> {
         });
 
         currentProcess.on('close', function (code) {
-            currentProcess = undefined;
+            running.delete(currentProcess);
             if (options.patternFilePath && fs.existsSync(options.patternFilePath) === true) {
                 fs.unlinkSync(options.patternFilePath);
             }
-            resolve(formatResults(results, options.multiline));
+            if (code !== 0 && code !== 1) reject(new Error('ripgrep stopped (exit ' + code + ')'));
+            else resolve(formatResults(results, !!options.multiline));
         });
     });
 }
@@ -248,9 +264,7 @@ function quoteArgForLog(arg: string): string {
 }
 
 export function kill(): void {
-    if (currentProcess !== undefined) {
-        currentProcess.kill('SIGINT');
-    }
+    for (const child of running) child.kill('SIGINT');
 }
 
 export const __test = {

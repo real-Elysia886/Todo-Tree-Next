@@ -21,6 +21,7 @@ const config = {
     },
     resolve: {
         extensions: ['.ts', '.js'],
+        extensionAlias: { '.js': ['.ts', '.js'] },
     },
     module: {
         rules: [
@@ -37,4 +38,22 @@ const config = {
     },
 };
 
-module.exports = config;
+const dashboard = {
+    ...config,
+    target: 'web',
+    externalsPresets: { web: true },
+    externals: {},
+    entry: './webview/inbox.ts',
+    output: { path: config.output.path, filename: 'dashboard.js' },
+    module: {
+        rules: [
+            {
+                test: /\.ts$/,
+                loader: 'ts-loader',
+                options: { instance: 'inbox', configFile: path.resolve(__dirname, 'tsconfig.webview.json') },
+            },
+        ],
+    },
+};
+
+module.exports = [config, dashboard];

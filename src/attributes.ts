@@ -1,61 +1,42 @@
-import * as config from './config';
+import type * as config from './config';
+let localConfig: typeof config;
 
-let localConfig: any;
-
-export function init(configuration: any): void {
+export function init(configuration: typeof config): void {
     localConfig = configuration;
 }
 
-export function getAttribute(tag: string, attribute: string, defaultValue: any, ignoreDefaultHighlight?: boolean): any {
-    function getCustomHighlightSettings(customHighlight: any, tag: string): any {
-        let result: any;
-        Object.keys(customHighlight).forEach((t) => {
-            let flags = '';
-            if (localConfig.isRegexCaseSensitive() === false) {
-                flags += 'i';
-            }
-            t = t.replace(/\\/g, '\\\\');
-            t = t.replace(/[|{}()[\]^$+*?.-]/g, '\\$&');
-
-            const regex = new RegExp(t, flags);
-
-            if (tag.match(regex)) {
-                result = customHighlight[tag];
-            }
-        });
-        return result;
-    }
-
-    const tagSettings = getCustomHighlightSettings(localConfig.customHighlight(), tag);
-    if (tagSettings && tagSettings[attribute] !== undefined) {
-        return tagSettings[attribute];
-    } else if (ignoreDefaultHighlight !== true) {
-        const defaultHighlight = localConfig.defaultHighlight();
-        if (defaultHighlight && defaultHighlight[attribute] !== undefined) {
-            return defaultHighlight[attribute];
-        }
+export function getAttribute<T>(tag: string, attribute: string, defaultValue: T, ignoreDefaultHighlight?: boolean): T {
+    const custom = localConfig.customHighlight();
+    const key = localConfig.isRegexCaseSensitive()
+        ? tag
+        : Object.keys(custom).find((t) => t.toLowerCase() === tag.toLowerCase());
+    const value = key && custom[key]?.[attribute];
+    if (value !== undefined) return value as T;
+    if (!ignoreDefaultHighlight) {
+        const fallback = localConfig.defaultHighlight()?.[attribute];
+        if (fallback !== undefined) return fallback as T;
     }
     return defaultValue;
 }
 
 export function getIcon(tag: string): string | undefined {
-    return getAttribute(tag, 'icon', undefined);
+    return getAttribute<string | undefined>(tag, 'icon', undefined);
 }
 
 export function getIconColour(tag: string): string {
     const useColourScheme = localConfig.shouldUseColourScheme();
 
-    let colour = getAttribute(tag, 'iconColor', undefined);
+    let colour = getAttribute<string | undefined>(tag, 'iconColor', undefined);
     if (colour === undefined) {
-        colour = getAttribute(tag, 'iconColour', undefined, useColourScheme);
+        colour = getAttribute<string | undefined>(tag, 'iconColour', undefined, useColourScheme);
     }
     if (colour === undefined && useColourScheme) {
         colour = getSchemeColour(tag, localConfig.backgroundColourScheme());
     }
 
     if (colour === undefined) {
-        const foreground = getAttribute(tag, 'foreground', undefined, useColourScheme);
-        const background = getAttribute(tag, 'background', undefined, useColourScheme);
+        const foreground = getAttribute<string | undefined>(tag, 'foreground', undefined, useColourScheme);
+        const background = getAttribute<string | undefined>(tag, 'background', undefined, useColourScheme);
 
         colour = foreground ? foreground : background ? background : 'green';
     }
@@ -73,7 +54,7 @@ export function getSchemeColour(tag: string, colours: string[]): string | undefi
 
 export function getForeground(tag: string): string | undefined {
     const useColourScheme = localConfig.shouldUseColourScheme();
-    let colour = getAttribute(tag, 'foreground', undefined, useColourScheme);
+    let colour = getAttribute<string | undefined>(tag, 'foreground', undefined, useColourScheme);
     if (colour === undefined && useColourScheme) {
         colour = getSchemeColour(tag, localConfig.foregroundColourScheme());
     }
@@ -82,7 +63,7 @@ export function getForeground(tag: string): string | undefined {
 
 export function getBackground(tag: string): string | undefined {
     const useColourScheme = localConfig.shouldUseColourScheme();
-    let colour = getAttribute(tag, 'background', undefined, useColourScheme);
+    let colour = getAttribute<string | undefined>(tag, 'background', undefined, useColourScheme);
     if (colour === undefined && useColourScheme) {
         colour = getSchemeColour(tag, localConfig.backgroundColourScheme());
     }

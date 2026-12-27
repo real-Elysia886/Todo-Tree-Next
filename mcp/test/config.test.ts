@@ -51,6 +51,15 @@ describe('loadConfig', () => {
         expect(config.caseSensitive).toBe(false);
     });
 
+    it('rejects invalid settings instead of turning off the review', () => {
+        const dir = path.join(tmpDir, '.todo-tree');
+        fs.mkdirSync(dir);
+        for (const invalid of [{ tags: [] }, { maxFileSize: -1 }, { caseSensitive: 'false' }]) {
+            fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify(invalid));
+            expect(() => loadConfig(tmpDir)).toThrow(/Failed to load/);
+        }
+    });
+
     it('env vars override config file', () => {
         const configDir = path.join(tmpDir, '.todo-tree');
         fs.mkdirSync(configDir, { recursive: true });

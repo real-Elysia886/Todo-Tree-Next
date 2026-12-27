@@ -1,73 +1,5 @@
-// Test the parseDiffForTodos logic directly (extracted to avoid vscode dependency)
-// This mirrors the implementation in src/debtReport.ts
-
-function parseDiffForTodos(diff, tags) {
-    const items = [];
-    function findTodoTag(text) {
-        if (tags.length === 0) {
-            return undefined;
-        }
-        const tagPattern = new RegExp(
-            '(^|[^A-Za-z0-9_])(' +
-                tags
-                    .map(function (t) {
-                        return t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-                    })
-                    .join('|') +
-                ')(?=$|[^A-Za-z0-9_])'
-        );
-        const match = text.match(tagPattern);
-        return match ? match[2] : undefined;
-    }
-    let currentFile = '';
-    let oldFile = '';
-    let lineNumber = 0;
-
-    var lines = diff.split('\n');
-    for (var i = 0; i < lines.length; i++) {
-        var rawLine = lines[i];
-        if (rawLine.startsWith('diff --git ')) {
-            oldFile = '';
-            currentFile = '';
-            lineNumber = 0;
-            continue;
-        }
-        if (rawLine.startsWith('--- a/')) {
-            oldFile = rawLine.substring(6);
-            continue;
-        }
-        if (rawLine.startsWith('+++ b/')) {
-            currentFile = rawLine.substring(6);
-            continue;
-        }
-        if (rawLine === '+++ /dev/null') {
-            currentFile = oldFile;
-            continue;
-        }
-        var hunkMatch = rawLine.match(/^@@ -\d+(?:,\d+)? \+(\d+)/);
-        if (hunkMatch) {
-            lineNumber = parseInt(hunkMatch[1], 10) - 1;
-            continue;
-        }
-        if (rawLine.startsWith('+') || rawLine.startsWith(' ')) {
-            lineNumber++;
-        }
-        if (rawLine.startsWith('+') && !rawLine.startsWith('+++')) {
-            var content = rawLine.substring(1);
-            var tag = findTodoTag(content);
-            if (tag) {
-                items.push({ file: currentFile, line: lineNumber, tag: tag, text: content.trim(), status: 'added' });
-            }
-        } else if (rawLine.startsWith('-') && !rawLine.startsWith('---')) {
-            var content2 = rawLine.substring(1);
-            var tag2 = findTodoTag(content2);
-            if (tag2) {
-                items.push({ file: currentFile, line: 0, tag: tag2, text: content2.trim(), status: 'removed' });
-            }
-        }
-    }
-    return items;
-}
+require('ts-node/register/transpile-only');
+const { parseDiffForTodos } = require('../core/review.ts');
 
 QUnit.module('debtReport.parseDiffForTodos');
 
@@ -102,7 +34,7 @@ QUnit.test('parses removed FIXME from diff', function (assert) {
     assert.equal(items.length, 1);
     assert.equal(items[0].tag, 'FIXME');
     assert.equal(items[0].status, 'removed');
-    assert.equal(items[0].line, 0);
+    assert.equal(items[0].line, 5);
 });
 
 QUnit.test('handles multiple files in one diff', function (assert) {
@@ -110,6 +42,7 @@ QUnit.test('handles multiple files in one diff', function (assert) {
         '+++ b/a.ts',
         '@@ -1,2 +1,3 @@',
         '+// TODO first',
+        'diff --git a/b.ts b/b.ts',
         '+++ b/b.ts',
         '@@ -1,2 +1,3 @@',
         '+// FIXME second',

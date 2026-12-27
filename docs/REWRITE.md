@@ -1,195 +1,83 @@
-# Todo Tree Next Rewrite
+# Todo Tree Next 的重构设计
 
-## AI Agent Interface
+项目沿用原版 Todo Tree 的树视图和设置，在已有 TypeScript 扩展、Rust 扫描器和 MCP 服务的基础上重构。核心问题有三个。当前看到的是哪个版本的文件？不同入口判断紧急和逾期的条件是否一致？能否用测试和数据证明改动有效？
 
-本阶段新增 `Agent-ready TODO Intelligence Layer`：
+## 数据流
 
-- Rust CLI 新增 `todo-scanner agent-context --root <workspace> --config <config.json>`。
-- VS Code 新增 `todo-tree.getAgentContext`，向 AI Code 工具返回结构化 TODO 上下文。
-- VS Code 新增 `todo-tree.annotateAgentFinding`，允许 Agent 把审查结果、风险提示、修复建议写入临时 Diagnostic 标注。
-- VS Code 新增 `todo-tree.clearAgentAnnotations`，清理 Agent 标注。
-- 输出包含文件路径、行列号、标签、优先级、负责人、截止日期、Git 状态、历史年龄、上下文片段、推荐动作和推荐处理顺序。
-
-完整协议见 [AGENT_INTERFACE.md](AGENT_INTERFACE.md)。
-
-本仓库正在按 `重写方案.txt` 做就地重写。当前阶段保留成熟的 VS Code
-插件 UI、树视图、高亮和命令体系，同时把全工作区扫描替换为 Rust 扫描核心。
-
-## 已落地的架构
-
-```text
-VS Code Extension (JavaScript, existing UI)
-  ├─ src/extension.js         # 插件入口，优先调用 Rust 扫描器
-  ├─ src/scannerClient.ts     # Rust CLI/JSON 协议客户端
-  ├─ src/types.ts             # TodoItem / ScanOutput / ScannerMatch / PriorityStats 类型
-  ├─ src/configMigrator.ts    # 配置迁移和 Markdown 升级提示
-  ├─ src/scopeManager.ts      # 过滤作用域和文件夹过滤命令
-  ├─ src/debtReport.ts        # Git diff TODO 债务报告导出
-  ├─ src/commands.ts          # 命令注册辅助
-  ├─ src/fileWatcher.ts       # 编辑器/文档事件监听
-  ├─ src/gitScanner.ts        # Git changed/staged 扫描调度
-  ├─ src/gitFiles.ts          # Git porcelain 输出解析和文件收集
-  ├─ src/filterQuery.ts       # 智能过滤查询解析
-  ├─ src/dashboard.ts         # Webview 仪表盘（含 SVG 饼图/柱状图/趋势图）
-  ├─ src/navigationCommands.ts # 编辑器 TODO 导航和 reveal 命令
-  ├─ src/statusBar.ts         # 状态栏与 Activity Bar badge
-  ├─ src/exportManager.ts     # 导出内容 provider 和导出命令
-  ├─ src/tree.ts              # 树视图渲染（TreeNodeProvider）
-  └─ src/highlights.js        # 沿用原编辑器高亮
-
-Rust Scanner
-  └─ scanner/
-     ├─ src/main.rs           # CLI 入口
-     ├─ src/config.rs         # JSON 配置解析
-     ├─ src/walker.rs         # .gitignore 感知文件遍历和 glob 过滤
-     ├─ src/matcher.rs        # TODO/FIXME/Markdown task 匹配
-     └─ src/output.rs         # 结构化 JSON 输出
+```mermaid
+flowchart TD
+    A["Rust daemon / ripgrep"] --> I["工作区文件索引"]
+    B["已打开文档"] --> I
+    C["Git status"] --> D["变更文件扫描"]
+    E["Git index / cat-file"] --> F["暂存文件只读快照"]
+    I --> S["ScanSession 发布最近一次有效扫描"]
+    D --> S
+    F --> S
+    S --> T["侧栏 / 快速查找"]
+    S --> W["Inbox 排序与分页"]
+    W --> V["Webview"]
+    G["Git diff"] --> R["core/review.ts"]
+    R --> P["core/policy.ts"]
+    P --> U["VS Code / CLI / MCP"]
+    Q["core/tasks.ts 查询与状态"] --> T
+    Q --> W
+    Q --> P
+    Q --> M["MCP filter_todos"]
+    H["Rust CLI"] --> M
+    H --> N["Agent context v1"]
 ```
 
-## 扫描行为
+## 关键设计选择
 
-工作区扫描会优先执行：
+### 索引属于一次扫描
 
-```bash
-todo-scanner scan-workspace --root <workspace> --config <config.json>
-```
+[ScanSession 和 ResultIndex](../src/searchResults.ts) 将扫描生命周期与树控件分离。每次全量扫描创建独立索引，只有当前代次可以发布。失败、停止或延迟返回的请求不应清空上次成功的结果。索引按 URI 与行列定位，按文件替换，已发布的文件不重复加入树。对多个文件的编辑分别计时。切换扫描范围时取消旧定时器。
 
-扫描器输出结构化 JSON：
+工作区模式在发布前从 VS Code 读取当前打开的文档，用最新编辑器文本覆盖磁盘结果。只读的报告和 Agent 预览使用独立 URI，防止同一份任务被再次计入。磁盘事件合并后重新扫描，避免单独打开被忽略的文件。变更文件模式读取 Git 发现的工作副本，暂存模式读取对象快照。两个 Git 模式不会混入未保存编辑。三种树视图各自有[分组增量更新测试](../test/treeIndex.test.js)。
 
-```json
-{
-  "workspace": "E:/project",
-  "elapsed_ms": 42,
-  "scanned_files": 1280,
-  "matched_files": 37,
-  "total_items": 86,
-  "items": []
-}
-```
+### 将扫描成本分配到真实请求
 
-插件会把 `items` 转换成原树视图已有的 match 对象，所以现有跳转、分组、状态栏和导出能力继续可用。
+[守护进程](../scanner/src/daemon.rs) 初始化时只准备匹配器与目录规则。首次单文件请求直接读取目标文件。刷新工作区时复用未变化文件的解析结果，由 Rayon 并行处理需更新的文件。缓存只存在于进程内，目录遍历仍然随文件数增长。
 
-## 兼容与回退
+[DaemonConnector](../src/daemonConnector.ts) 以扫描器路径、根目录和规范化配置隔离会话，通过请求编号关联响应。显式停止与异常退出分别处理。自动模式允许不兼容的多行正则走 ripgrep。文件大小上限、路径筛选、Git 忽略规则和符号链接处理见 [兼容说明](COMPATIBILITY.md)。
 
-新增配置：
+Rust 和 ripgrep 返回的定位信息转换为 VS Code 使用的 UTF-16 坐标。协议中行列从 1 开始，只有进入编辑器 API 时才转换为从 0 开始。单测覆盖 CRLF、中文与 emoji。
 
-```json
-{
-  "todo-tree.scanner.engine": "auto",
-  "todo-tree.scanner.path": "",
-  "todo-tree.scanner.maxFileSize": 1048576
-}
-```
+### 只读快照与差异审查
 
-`auto` 模式会在找到 Rust 二进制时使用新扫描器；如果二进制不存在、正则不兼容或扫描失败，会自动回退到原 ripgrep 搜索。
+[gitIndex.ts](../src/gitIndex.ts) 通过 `git diff --cached --raw -z` 收集文件路径与对象 ID。先用 `cat-file --batch-check` 获取类型和大小，再分批读取 blob，跳过二进制、超限和非 UTF-8 内容。`todo-tree-index` 文档由当前索引中的对象标识解析，点击时即使工作副本已经删除，仍能定位到对应内容。
 
-## 已实现的方案点
+[review.ts](../core/review.ts) 按块读取 Git 进程的标准输出，将不完整的行留到下一块，保留匹配项而无需在内存中保存完整补丁。只在 Git 成功结束后返回结果。单行长度和命中数量仍会影响内存用量。
 
-- Rust 高性能扫描核心
-- `.gitignore` 感知遍历
-- include/exclude glob 过滤
-- 大文件和二进制文件跳过
-- Markdown task 原生识别：`- [ ]`、`- [x]`、`1. [ ]`
-- TODO 优先级初步解析：`P0`、`P1`、`P2`、`P3`、`TODO!`、`TODO?`
-- VS Code 插件层与 Rust CLI 的 JSON 协议通信
-- workspace 扫描回退到 ripgrep
-- 保存/打开文件优先使用 `todo-scanner scan-file`，失败时回退到现有内存增量刷新路径
-- 树过滤升级为智能查询语法
-- Webview 仪表盘集中管理扫描器、扫描模式、文件大小阈值、智能过滤和刷新操作
-- Git changed/staged 文件扫描，提交前可只查看本次改动中的 TODO
-- `src/extension.js` 第一轮拆分为 `commands`、`fileWatcher`、`statusBar`、`exportManager`
-- 引入 TypeScript 构建，扫描结果有显式 `TodoItem` / `ScanOutput` / `ScannerMatch` 类型
-- `filterQuery`、`gitFiles` 已迁移到 TypeScript，`extension.js` 中的 Git 扫描流程抽出为 `gitScanner`
-- `dashboard`、`gitScanner` 已迁移到 TypeScript，编辑器导航命令抽出为 `navigationCommands`
-- 配置迁移逻辑抽出为 `configMigrator.ts`（migrateSettings + checkForMarkdownUpgrade）
-- 过滤作用域和文件夹过滤命令抽出为 `scopeManager.ts`（switchScope、showOnlyThisFolder、excludeThisFolder、removeFilter、resetAllFilters）
-- `navigationCommands` 和 `fileWatcher` 迁移为 TypeScript，带完整接口类型
-- 新增 `debtReport.ts`：基于 git diff 的 TODO 债务报告导出（Markdown/JSON），对比当前分支与基准分支的 TODO 增减
-- `statusBar`、`exportManager`、`commands` 迁移为 TypeScript
-- 仪表盘新增内联 SVG 图表：标签分布饼图 + 标签计数柱状图
-- `types.ts` 扩展为完整结构化字段：`assignee`、`dueDate`、`labels`
-- Rust 扫描器 `matcher.rs` 新增 `extract_metadata()`，解析 `@username`、`due:YYYY-MM-DD`、`#label` 语法
-- `scannerClient.ts` 透传新字段到 VS Code 插件层
-- `tree.ts` 迁移为 TypeScript（@ts-nocheck 渐进式迁移）
-- 仪表盘新增 Git 历史趋势折线图（基于 git log + git grep）
+[diff.ts](../core/diff.ts) 解析统一差异，分别维护原文件和新文件行号，处理删除、重命名、引号路径和非 ASCII 文件名。分支比较使用共同祖先到 HEAD 的提交内容。暂存审查直接读取索引相对 HEAD 的补丁，也支持首次提交前的仓库。
 
-## 智能过滤语法
+[policy.ts](../core/policy.ts) 只对新增且未完成的任务应用查询和上限。报告保留删除项供人核查。行级规则支持常见注释和列表格式，无法理解所有语言的字符串、跨行结构或任务迁移。修改同一条注释可能显示为删除与新增各一次。
 
-树视图的过滤输入现在支持普通文本和字段查询混用：
+### 面板与编辑器
 
-```text
-auth
-tag:TODO
-path:src
-file:README.md
-text:refactor
-priority:P0
-status:open
-tag:FIXME path:src priority:P1
-```
+[Inbox](../src/inbox.ts) 从扫描结果构造快照，维护统计、排序和每页 40 条数据。全文匹配与排序发生在扩展宿主，Webview 只接收当前页和摘要，复制清单时使用全部匹配项。面板使用独立脚本和样式、带 nonce 的内容安全策略与纯文本 DOM。打开任务时校验当前版本号和行索引，Webview 不能指定任意文件路径。最多保存 10 条工作区查询。
 
-字段含义：
+[taskEdits.ts](../src/taskEdits.ts) 产生尽量小的文本替换。[taskActions.ts](../src/taskActions.ts) 将其包装为 VS Code 重构操作。遇到多行正则、多个命中或语义不明确的优先级时不提供可能误改的操作。
 
-| 字段 | 说明 |
+趋势按第一个工作区文件夹最近 10 次相关提交中命中标签的行数估算。它不应用当前查询或完整扫描器语法。最近的历史数据由串行 Git 请求获得，关闭面板会取消未完成的历史查询。
+
+### Agent 与 CI
+
+[core](../core) 复用扫描协议、查询编译、标签转义、差异解析和审查规则。扩展通过 Webpack 生成 CommonJS 包，MCP 编译为 ESM。MCP 的 `limit` 与 `offset` 减少响应体积，扫描器仍会生成完整结果。Agent 输出包含代码片段，连接外部客户端前请确认项目的数据共享要求。
+
+[history.rs](../scanner/src/history.rs) 使用单次 Git 历史遍历估算文件创建时间，处理重命名和含空格或换行的路径。没有 Git 信息时允许省略年龄。排序使用可解释的确定性规则，详见 [接口文档](AGENT_INTERFACE.md)。
+
+离线演示使用虚构的项目数据。任务筛选、排序、导出、差异解析和审查判定复用扩展的实现。点击重新暂存只切换示例中的补丁，不执行 Git 操作。
+
+## 质量保障
+
+| 层级 | 可复现的检查 |
 | --- | --- |
-| `tag` | 匹配 `TODO`、`FIXME`、`BUG`、`[ ]`、`[x]` 等标签 |
-| `path` | 匹配完整文件路径 |
-| `file` | 匹配文件名 |
-| `text` | 匹配 TODO 显示文本 |
-| `priority` | 匹配 `P0`、`P1`、`P2`、`P3`、`none` |
-| `status` | Markdown task 状态，支持 `open` 和 `done` |
+| Rust | `npm run scanner:test` 检查格式、Clippy、匹配、缓存、文件边界与历史解析 |
+| TypeScript | `npm run typecheck`、`npm run lint:check`、`npm run format:check` |
+| 扩展与共享模块 | `npm run test:coverage` 执行 QUnit，包含临时 Git 仓库与真实守护进程 |
+| MCP / CLI | `npm run mcp:test` 启动编译后的 stdio 服务、SDK 客户端和 CLI，验证资源通知、契约和退出码 |
+| 实际产物 | `npm run test:vsix` 构建平台包、解包并在独立 VS Code 用户配置中运行真实命令 |
+| 性能 | [可复现对照实验](BENCHMARK.md) 分开测量单文件、工作区初次和重复请求、Agent 上下文 |
 
-## 仪表盘
-
-命令面板或树视图标题栏可打开：
-
-```text
-Todo Tree: Open Dashboard
-```
-
-仪表盘当前支持：
-
-- 查看 TODO 总数、标签分布、扫描模式和扫描器模式
-- 切换 `auto` / `rust` / `ripgrep`
-- 切换 workspace、open files、current file 等扫描模式
-- 设置 Rust 扫描器最大文件大小
-- 输入并应用智能过滤语法
-- 一键刷新和清除过滤
-- 只扫描 Git changed files 或 staged files
-
-## Git 集成
-
-新增命令：
-
-```text
-Todo Tree: Scan Changed Files
-Todo Tree: Scan Staged Files
-Todo Tree: Export TODO Debt Report
-```
-
-### Debt Report
-
-`Todo Tree: Export TODO Debt Report` 命令会：
-
-1. 提示输入基准分支（默认自动检测 main/master/develop）
-2. 使用 `git merge-base` 找到分叉点
-3. 解析 `git diff` 中新增/删除的 TODO 行
-4. 生成 Markdown 或 JSON 格式的报告，包含：
-   - 新增 TODO 列表（文件、行号、标签、内容）
-   - 删除 TODO 列表
-   - 汇总统计（新增数、删除数、净变化）
-
-实现方式：
-
-1. 使用 `git status --porcelain -z` 收集工作区 changed/staged 文件。
-2. 跳过已删除文件，只扫描仍存在的真实文件。
-3. 优先用 Rust `todo-scanner scan-file` 逐文件扫描。
-4. Rust 不可用或失败时回退到 ripgrep。
-
-## 下一阶段
-
-1. 逐步移除 `tree.ts` 中的 `@ts-nocheck`，添加完整类型。
-2. 迁移 `highlights.js` 到 TypeScript。
-3. 增加更多集成测试和 fixture 项目。
-4. 完善 benchmark 性能对比报告。
-5. 打包 `.vsix` 发布。
+[CI 配置](../.github/workflows/ci.yml) 在 Windows、Linux 与 macOS 构建并检查各自的原生包。桌面宿主回归是单独的本地命令，需要 `VSCODE_EXECUTABLE`。

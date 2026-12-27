@@ -15,9 +15,9 @@ function scannerExecutable(): string {
     const exe = process.platform === 'win32' ? 'todo-scanner.exe' : 'todo-scanner';
     const root = repoRoot();
     const candidates = [
-        path.join(root, 'bin', exe),
         path.join(root, 'scanner', 'target', 'release', exe),
         path.join(root, 'scanner', 'target', 'debug', exe),
+        path.join(root, 'dist', 'bin', exe),
     ];
     const found = candidates.find((candidate) => fs.existsSync(candidate));
     if (!found) {
@@ -72,6 +72,7 @@ describe('Agent Context contract', () => {
                     '  // TODO:P0 fix auth bypass @alice due:2099-01-01 #security',
                     '  // FIXME P1 handle token refresh',
                     '}',
+                    '- [x] P0 done due:2000-01-01',
                 ].join('\n'),
                 'utf8'
             );
@@ -91,9 +92,12 @@ describe('Agent Context contract', () => {
 
             expect(validate(context), JSON.stringify(validate.errors, null, 2)).toBe(true);
             expect(context.schemaVersion).toBe(1);
-            expect(context.summary.total).toBe(2);
+            expect(context.summary.total).toBe(3);
             expect(context.summary.highPriority).toBe(2);
-            expect(context.items.map((item: JsonObject) => item.recommendedOrder)).toEqual([1, 2]);
+            expect(context.items.map((item: JsonObject) => item.recommendedOrder)).toEqual([1, 2, 3]);
+            expect(context.summary.overdue).toBe(0);
+            expect(context.summary.unassigned).toBe(1);
+            expect(context.items[2].recommendedAction).toBe('completed');
 
             const first = context.items[0];
             expect(first.relativePath).toBe('src/app.ts');

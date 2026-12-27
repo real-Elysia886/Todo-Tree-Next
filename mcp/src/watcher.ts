@@ -1,112 +1,71 @@
 import * as chokidar from 'chokidar';
+import * as path from 'node:path';
 import { loadConfig } from './config.js';
 import * as scanner from './scanner.js';
-import { loadAnnotations } from './annotations.js';
-import { AgentContext } from './types.js';
+import type { AgentContext } from './types.js';
 
-type ChangeCallback = (uri: string) => void;
+export type ResourceKind = 'agent-context' | 'annotations';
 
 export class FileWatcher {
-    private watcher: ReturnType<typeof chokidar.watch> | undefined;
-    private debounceTimer: ReturnType<typeof setTimeout> | undefined;
-    private root: string;
-    private onChange: ChangeCallback;
-    private cachedContext: AgentContext | undefined;
-    private debounceMs: number;
+    private watcher?: ReturnType<typeof chokidar.watch>;
+    private pending = new Map<ResourceKind, ReturnType<typeof setTimeout>>();
+    private context?: Promise<AgentContext>;
+    private ready?: Promise<void>;
+    private readonly ignored = new Set(['.git', 'node_modules', 'dist', 'build', 'coverage', 'target']);
 
-    constructor(root: string, onChange: ChangeCallback, debounceMs = 500) {
-        this.root = root;
-        this.onChange = onChange;
-        this.debounceMs = debounceMs;
-    }
+    constructor(
+        private root: string,
+        private notify: (kind: ResourceKind) => void,
+        private debounceMs = 300
+    ) {}
 
-    start(): void {
-        this.watcher = chokidar.watch(this.root, {
-            ignored: [
-                '**/node_modules/**',
-                '**/.git/**',
-                '**/.todo-tree/**',
-                '**/dist/**',
-                '**/build/**',
-                '**/coverage/**',
-            ],
-            persistent: true,
+    start(): Promise<void> {
+        if (this.ready) return this.ready;
+        const relative = (file: string) => path.relative(this.root, file).split(path.sep);
+        const watcher = (this.watcher = chokidar.watch(this.root, {
+            ignored: (file) => relative(file).some((segment) => this.ignored.has(segment)),
             ignoreInitial: true,
+            followSymlinks: false,
             depth: 20,
+        }));
+        this.ready = new Promise((resolve, reject) => {
+            watcher.once('ready', resolve);
+            watcher.on('error', (error) => {
+                this.context = undefined;
+                reject(error);
+            });
         });
-
-        this.watcher.on('all', (_event: string, filePath: string) => {
-            if (this.isSourceFile(filePath)) {
-                this.debounceNotify();
-            }
+        watcher.on('all', (_event, file) => {
+            const parts = relative(file);
+            const kind = parts.join('/') === '.todo-tree/annotations.json' ? 'annotations' : 'agent-context';
+            if (kind === 'agent-context') this.context = undefined;
+            clearTimeout(this.pending.get(kind));
+            this.pending.set(
+                kind,
+                setTimeout(() => {
+                    this.pending.delete(kind);
+                    this.notify(kind);
+                }, this.debounceMs)
+            );
         });
+        return this.ready;
     }
 
-    private isSourceFile(filePath: string): boolean {
-        const ext = filePath.split('.').pop()?.toLowerCase() || '';
-        const sourceExts = [
-            'ts',
-            'tsx',
-            'js',
-            'jsx',
-            'mjs',
-            'cjs',
-            'py',
-            'rb',
-            'go',
-            'rs',
-            'java',
-            'kt',
-            'swift',
-            'c',
-            'cpp',
-            'h',
-            'hpp',
-            'cs',
-            'php',
-            'vue',
-            'svelte',
-            'html',
-            'css',
-            'scss',
-            'md',
-            'txt',
-            'json',
-            'yaml',
-            'yml',
-            'toml',
-        ];
-        return sourceExts.includes(ext);
+    getCachedContext(): Promise<AgentContext> {
+        if (this.context) return this.context;
+        const promise = scanner.getAgentContext(this.root, loadConfig(this.root));
+        this.context = promise;
+        // Do not let a rejected or late response overwrite a newer generation.
+        promise.catch(() => {
+            if (this.context === promise) this.context = undefined;
+        });
+        return promise;
     }
 
-    private debounceNotify(): void {
-        if (this.debounceTimer) {
-            clearTimeout(this.debounceTimer);
-        }
-        this.debounceTimer = setTimeout(() => {
-            this.cachedContext = undefined;
-            this.onChange(`todo-tree://agent-context/${encodeURIComponent(this.root)}`);
-        }, this.debounceMs);
-    }
-
-    async getCachedContext(): Promise<AgentContext> {
-        if (!this.cachedContext) {
-            const config = loadConfig(this.root);
-            this.cachedContext = await scanner.getAgentContext(this.root, config);
-        }
-        return this.cachedContext;
-    }
-
-    getAnnotations(): ReturnType<typeof loadAnnotations> {
-        return loadAnnotations(this.root);
-    }
-
-    stop(): void {
-        if (this.debounceTimer) {
-            clearTimeout(this.debounceTimer);
-        }
-        if (this.watcher) {
-            this.watcher.close();
-        }
+    async stop() {
+        for (const timer of this.pending.values()) clearTimeout(timer);
+        this.pending.clear();
+        this.context = undefined;
+        await this.watcher?.close();
     }
 }

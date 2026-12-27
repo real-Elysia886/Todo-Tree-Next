@@ -64,6 +64,10 @@ export function register(context: vscode.ExtensionContext, utils: NavigationUtil
                 let result: RegExpExecArray | null;
 
                 while ((result = regex.exec(textToSearch))) {
+                    if (!result[0]) {
+                        regex.lastIndex++;
+                        continue;
+                    }
                     lastMatch = result;
                     lastMatchOffset = result.index;
                 }
@@ -102,7 +106,7 @@ export function register(context: vscode.ExtensionContext, utils: NavigationUtil
 
                 editor.setDecorations(lineFlashStyle, [{ range: currentLineRange }]);
                 setTimeout(() => {
-                    editor.setDecorations(lineFlashStyle, []);
+                    lineFlashStyle.dispose();
                 }, 150);
             }
 

@@ -1,0 +1,54 @@
+dialog.demo {
+    width: min(510px, 92vw);
+    padding: clamp(18px, 4vw, 32px);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    color: var(--fg);
+    background: var(--base);
+    box-shadow: 0 24px 80px #0004;
+    overflow-wrap: anywhere;
+}
+.demo::backdrop {
+    background-color: rgb(3 12 22 / 62%);
+}
+.demo small {
+    color: var(--accent);
+    letter-spacing: 1.4px;
+    font: 600 11px/1.6 var(--mono);
+}
+.demo h2 {
+    margin: 7px 0;
+    font-size: 20px;
+}
+.demo p {
+    color: var(--sub);
+    margin-bottom: 18px;
+}
+.demo pre {
+    font: 13px/1.6 var(--mono);
+    margin: 6px 0 18px;
+    padding: 9px 12px;
+    border-radius: 6px;
+    white-space: pre-wrap;
+    background: var(--surface);
+    border: 1px solid var(--line);
+}
+.demo pre.addition {
+    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 7%, var(--base));
+}
+.demo output {
+    display: block;
+    font: 600 13px/1.6 var(--mono);
+    margin-bottom: 5px;
+}
+.demo .passed {
+    color: var(--accent);
+}
+.demo .warn {
+    color: var(--amber);
+}
+.demo button {
+    display: inline-flex;
+    margin: 4px 8px 0 0;
+}
