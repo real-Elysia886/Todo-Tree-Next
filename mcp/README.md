@@ -2,10 +2,23 @@
 
 The MCP server and CLI work without VS Code. They share the staged and branch TODO reviewer with the extension and add local-first AI review marks.
 
-- [AI Agent mark guide](../docs/AGENT_MARKS.md)
-- [中文代码标记指南](../docs/AGENT_MARKS_CN.md)
+- [AI Agent mark guide](https://github.com/real-Elysia886/Todo-Tree-Next/blob/main/docs/AGENT_MARKS.md)
+- [中文代码标记指南](https://github.com/real-Elysia886/Todo-Tree-Next/blob/main/docs/AGENT_MARKS_CN.md)
 
-## Build and run
+## Install the portable package
+
+Download and extract the `todo-tree-next-agent` artifact from [GitHub Actions](https://github.com/real-Elysia886/Todo-Tree-Next/actions/workflows/ci.yml). With Node 22.17+ run these commands from the directory containing the archive.
+
+~~~sh
+npm install -g ./real-elysia886-todo-tree-mcp-0.3.1.tgz
+todo-tree-marks demo --lang en
+~~~
+
+Stop the demo with Ctrl+C. Run `todo-tree-marks serve` in the target workspace. Connect your MCP client to `todo-tree-mcp` with the absolute workspace path as its argument. Check that initialization reports 0.3.1. A client pointing at `mcp/dist/index.js` may still be running 0.1.0. Repoint it to the installed command or the compiled entry below and reconnect.
+
+Upgrading from 0.3.0 starts a new private store in manual mode. Verify the original project's ownership before copying old history with `todo-tree-marks import` in an interactive terminal. The old database remains intact. Approvals and automatic permissions are never transferred. See the mark guide for moving projects, optional local snapshots and disabling selected source previews.
+
+## Build and run from source
 
 Node.js 22.17+ and Git are required. Rust is optional for marks and patch review. From the repository root:
 
@@ -37,20 +50,7 @@ Keep the printed workbench URL private. The local database is outside the reposi
 
 ## Existing TODO review
 
-Two executable entry points share the same query and Git review modules. The CLI checks a staged patch or a branch without an editor. The stdio server adds source scans, context, risk analysis and annotation resources.
-
-## Local build
-
-Use Node.js 22.17+ and Git. From the repository root run the following commands. Rust is needed for native scans and agent context.
-
-```sh
-npm ci --prefix mcp
-npm run mcp:build
-npm run scanner:build
-node mcp/dist/mcp/src/index.js /absolute/path/to/workspace
-```
-
-The final command starts a stdio server and waits for an MCP client. Logging and fatal errors go to stderr. For a packaged installation point `TODO_TREE_SCANNER_PATH` at a trusted native `todo-scanner` binary. The npm archive contains the JS for both commands and their shared modules. It does not bundle a platform-specific executable.
+The package installs three commands. `todo-tree-marks` handles local review and policy. `todo-tree-check` checks staged and committed patches. `todo-tree-mcp` serves MCP over stdio. For source scanning, context and risk analysis set `TODO_TREE_SCANNER_PATH` to a trusted native `todo-scanner` binary. The portable package contains JavaScript for all three commands and the workbench assets. The platform-specific scanner ships separately in the VSIX or can be built with `npm run scanner:build`.
 
 ## Review a patch
 
@@ -106,18 +106,22 @@ On Windows use the corresponding `.exe` file and forward slashes or escaped back
 | `annotate_finding` | `{"annotations":[{"file":"src/auth.ts","line":4,"message":"Test retries","source":"review"}]}` | Persists annotations to `.todo-tree/annotations.json` |
 | `clear_annotations` | `{"source":"review"}` | Clears that source. Omitting the source clears all annotations |
 
+Agent Context defaults to schema 2. To keep the original action enum, pass `{"schemaVersion":1}` to `get_agent_context`. Version 2 has a separate `completed` action. The review mark tools are described in the mark guide.
+
+The two legacy annotation writes are disabled by default. They require a launcher that sets `TODO_TREE_LEGACY_ANNOTATIONS=1` and an enabled mark policy. Omit the source deliberately to clear all entries. Blank sources are rejected.
+
 `scan_workspace`, `filter_todos` and `get_agent_context` accept `offset` starting at zero and `limit` from 1 to 500. Omit both for all items. Pagination limits the returned content after a scan. The context summary still describes the entire scan. `get_branch_todo_risk` also considers existing risks. Use `review_todo_changes` for a patch-only decision.
 
 ## Resources and subscriptions
 
-Build the URI by appending `encodeURIComponent(absoluteWorkspacePath)` to `todo-tree://agent-context/` or `todo-tree://annotations/`. The payload is JSON. An ordinary read starts no watcher. Subscribe to receive resource-updated notifications and read again to get the latest value. Unsubscribing from the last URI for a root releases its watcher. Annotations are local files and separate from VS Code’s transient diagnostics.
+Build the URI by appending `encodeURIComponent(absoluteWorkspacePath)` to `todo-tree://agent-context/` or `todo-tree://annotations/`. The payload is JSON. An ordinary read starts no watcher. Subscribe to receive resource-updated notifications and read again to get the latest value. File changes and Git index or ref updates are debounced by 300 ms. A UTC day change also refreshes context. Simultaneous reads may share an in-flight scan. Later reads are fresh. Closing the client or unsubscribing from the last URI for a root releases its watcher. Annotations are local files and separate from VS Code’s transient diagnostics.
 
 ## Configuration
 
 Tool parameters take precedence over defaults. The first available configuration file is used in this order.
 
 1. `TODO_TREE_CONFIG` if defined. The path must exist.
-2. `.todo-tree/config.json` under the selected root.
+2. `.todo-tree/config.json` under the selected root. For staged review this is the index blob. For branch review this is the reviewed HEAD blob. Ordinary source searches use the file on disk.
 3. `~/.config/todo-tree/config.json`.
 
 ```json
@@ -129,6 +133,8 @@ Tool parameters take precedence over defaults. The first available configuration
   "maxFileSize": 1048576
 }
 ```
+
+An explicit configuration file is read from disk. It overrides the project snapshot. Tag precedence is tool input, `TODO_TREE_TAGS`, selected configuration file, then built-in defaults. Empty tag sets, invalid policy filters and conflicted project configuration fail the review. Each task on a line uses its own comment for text, priority, owner and due date. Path filters are workspace-relative.
 
 Additional fields are `regex` with the `($TAGS)` placeholder and `includeGlobs`. Set `TODO_TREE_TAGS` or `TODO_TREE_EXCLUDE_GLOBS` to comma-separated overrides. Executable paths come from the launcher environment or the local build layout. An invalid explicit configuration fails visibly. `TODO_TREE_GIT_TIMEOUT_MS` adjusts the shared Git command timeout, which defaults to 15 seconds.
 

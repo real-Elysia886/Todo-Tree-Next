@@ -1,19 +1,29 @@
 # Todo Tree Next
 
-> **v1.3.0 · AI Agent 代码标记**
+> **v1.3.1 · AI Agent 代码标记**
 > 通过 [MCP、CLI 和独立工作台](docs/AGENT_MARKS_CN.md)，不打开 VS Code 也能按授权记录、追溯、验证和交接虚拟代码标记。扩展保持兼容，只显示只读提示。
 
 
 [English](README.md) · [架构设计](docs/REWRITE.md) · [性能实测](docs/BENCHMARK.md) · [MCP 与命令行](mcp/README.md)
 
-在 VS Code 里按负责人和截止日期查找代码任务。提交前，单独检查这次暂存的内容，找出新增的高优先级或逾期任务。团队可以把同一条查询交给命令行和 MCP 客户端。
+## 先体验 Agent 工作台
+
+准备 Node.js 22.17 或更高版本。在 [GitHub Actions](https://github.com/real-Elysia886/Todo-Tree-Next/actions/workflows/ci.yml) 选择成功的 main 构建，下载并解压 `todo-tree-next-agent`。进入压缩包所在目录执行以下命令。
+
+```sh
+npm install -g ./real-elysia886-todo-tree-mcp-0.3.1.tgz
+todo-tree-marks demo --lang zh
+```
+
+打开终端打印的私有链接，在示例项目里选一条待复核标记，查看来源和验证记录，再把它重新定位到另一行。旧验证留在历史里，新位置会要求重新检查。按 Ctrl+C 结束示例。在自己的项目目录运行 `todo-tree-marks serve`，把 MCP 客户端的 `todo-tree-mcp` 指向同一项目。默认 `manual` 模式下每次 Agent 写入都需授权。详见[接入 Claude Code 与其他客户端](docs/AGENT_MARKS_CN.md)。
+
+**从 1.3.0 升级** 新版本将标记库绑定到具体工作目录及 Git 管理目录。确认原项目归属后，在创建新标记前运行 `todo-tree-marks import` 复制历史。旧库会保留，旧授权和自动写入策略不会带入。[查看迁移步骤和数据边界](docs/AGENT_MARKS_CN.md#升级和迁移)。
+
+## 在 VS Code 中使用
+
+按负责人和日期查找任务，提交前单独检查暂存内容。查询中的路径相对于文件所属的工作区根目录，正文按每条任务分别匹配。同一行可以记录不同负责人和优先级，已勾选项说明中的 TODO 不会被重复计成未完成任务。
 
 ![中文任务面板，展示示例仓库、范围选择、优先级、截止日期和 Git 趋势](resources/inbox-cn.png)
-
-## 两分钟上手
-
-如果主要使用 AI Agent，先运行 "npm run marks:serve"。工作台支持 off、manual、uncertain、core、strict 和 custom 六种模式，默认是 manual。Agent 没有明确授权时不会保存标记，源码和聊天全文不会进入仓库。
-
 
 在 [GitHub Actions](https://github.com/real-Elysia886/Todo-Tree-Next/actions/workflows/ci.yml) 打开最近一次成功的 `main` 构建。在 Artifacts 中下载并解压对应平台的安装包，或选择 `todo-tree-next-demo`，直接用浏览器打开 `demo.html` 体验中文示例。
 
@@ -83,6 +93,8 @@ npm run verify
 npm run preview
 npm run package:vsix
 ```
+
+安装 Chrome 或 Edge，设置 `VSCODE_EXECUTABLE` 指向桌面版 VS Code 可执行文件后，运行 `npm run test:all` 可同时复核工作台、安装包和 12 条 P1 场景。[查看 31 项验收对照](docs/RELIABILITY.md)。
 
 - 在 VS Code 按 F5 启动扩展开发宿主。`npm run verify` 覆盖 Rust、TypeScript、ESLint、格式、QUnit、MCP 与打包前编译。
 - 本地打开 `output/playwright/demo.html` 或 `demo-light.html` 体验示例数据。点击「审查暂存区」再选择「模拟重新暂存 P3」，可观察默认规则从需要审查变为通过。示例在本地解析内置补丁，不读取你的工作区。

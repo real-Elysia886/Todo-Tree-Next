@@ -1,19 +1,29 @@
 # Todo Tree Next
 
-> **v1.3.0 · AI Agent review marks**
+> **v1.3.1 · AI Agent review marks**
 > Use the [MCP, CLI and private workbench](docs/AGENT_MARKS.md) without VS Code to record, trace, verify and hand off virtual code marks. The extension keeps compatibility and shows read-only diagnostics.
 
 
 [简体中文](README_CN.md) · [Architecture](docs/REWRITE.md) · [Benchmarks](docs/BENCHMARK.md) · [MCP & CLI](mcp/README.md)
 
-Find code tasks by owner, priority and deadline in VS Code. Review what you actually staged before a commit. Reuse the same query in your editor, on a pull request and from an MCP client.
+## Start with an agent
 
-![Light theme with sample tasks, query controls, staged review and Git history](resources/inbox-en.png)
+Use Node.js 22.17 or newer. Download and extract `todo-tree-next-agent` from a successful [main build](https://github.com/real-Elysia886/Todo-Tree-Next/actions/workflows/ci.yml). In the folder containing the archive, install the three commands and launch a disposable demo.
+
+```sh
+npm install -g ./real-elysia886-todo-tree-mcp-0.3.1.tgz
+todo-tree-marks demo --lang en
+```
+
+Open the private link from the terminal. Pick a mark, inspect the source, then reattach it to another line. Its previous evidence stays in the timeline. Stop the demo with Ctrl+C. In the project you want to review, run `todo-tree-marks serve` and point your client at `todo-tree-mcp` with the same absolute project path. The default `manual` mode asks before every agent write. [Set up Claude Code or another client](docs/AGENT_MARKS.md).
+
+**Upgrading from 1.3.0** Each working directory now has a private store tied to its filesystem identity. Before creating new marks, verify ownership and run `todo-tree-marks import` in the original project to copy its history. Existing approvals and automatic policies stay behind. [Migration and recovery](docs/COMPATIBILITY.md).
 
 ## Try it in VS Code
 
-For an Agent-first workflow, start with "npm run marks:serve". Choose off, manual, uncertain, core, strict or custom in the local workbench. The default is manual, so an Agent cannot save a mark without an explicit approval. Source files and chat transcripts stay out of the repository.
+Find code tasks by owner, priority and deadline. Review staged changes before a commit, then reuse the query on a pull request or from an MCP client.
 
+![Light theme with sample tasks, query controls, staged review and Git history](resources/inbox-en.png)
 
 Open the latest successful `main` build in [GitHub Actions](https://github.com/real-Elysia886/Todo-Tree-Next/actions/workflows/ci.yml). Under Artifacts, download and extract your platform package. For a browser demo, download `todo-tree-next-demo` and open `demo-light.html` for English or `demo.html` for Chinese.
 
@@ -56,6 +66,8 @@ Different fields combine with AND. Repeated values of the same field combine wit
 | `priority:P2 due:upcoming` | Unfinished P2 work with a future deadline |
 | `status:open` or `status:done` | Unchecked or checked Markdown items. Ordinary comments have status `unknown` |
 
+Paths in queries are relative to the containing workspace folder. Text searches use each task's own comment. Two tasks on one line can have different owners and priorities. A checked list item remains complete even if its description includes TODO.
+
 Use `P0` through `P3`, `TODO!` for P0, `TODO?` for P2, `@owner`, `#label` and `due:YYYY-MM-DD`. Deadlines use UTC days. `is:active` includes ordinary comments. Besides exact dates, `due:today`, `due:none` and `due:overdue` are supported.
 
 With `todo-tree.tree.autoRefresh` enabled, the extension groups disk changes from terminals and coding assistants into a single refresh. After staging again, refresh the staged snapshot explicitly.
@@ -86,6 +98,7 @@ npm run package:vsix
 - Press F5 in VS Code for a development host. Open `output/playwright/demo-light.html` or `demo.html` in a browser for a standalone preview with sample data. Pick **Review staged**, then **Simulate staging P3**. The demo evaluates an embedded patch locally without reading your workspace.
 - `npm run verify` checks Rust, strict TypeScript, lint, formatting, extension tests, compiled MCP and CLI integration tests, then bundles the extension.
 - Set `VSCODE_EXECUTABLE` to the absolute path of the desktop executable. `npm run test:vsix` packages, compares the compiled assets byte for byte and runs an isolated host against the extracted VSIX.
+- `npm run test:all` also verifies the installed Agent package, the browser workbench and all twelve regression cases in a desktop host. Use local Chrome or Edge and set `VSCODE_EXECUTABLE`. See the [v1.3.1 verification matrix](docs/RELIABILITY.md).
 - The default `auto` engine tries Rust and falls back to ripgrep for unsupported features such as multiline regex. Choose `rust` to surface failures explicitly. The default file limit is 1 MiB.
 - Git history and agent context require a trusted workspace. Read the [agent interface](docs/AGENT_INTERFACE.md) before connecting a client that may receive source excerpts.
 

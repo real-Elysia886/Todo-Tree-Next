@@ -1,5 +1,14 @@
 # Todo Tree Change Log
 
+## v1.3.1 · Reliable review and handoff
+
+- Bind local stores to project and worktree identities. Use the interactive `todo-tree-marks import` command to copy old history into an empty store. Check the original project first. Automatic permissions reset to manual.
+- Bind approvals to the actor, operation, policy, version and saved file. Show the same short session reference to the agent and reviewer. Separate recurrence, retry and a second report. Expire old evidence on source changes, reattachment or reopening.
+- Limit remote mark previews to the selected range and offer a separate opt-out. Preserve private snapshots locally. Fix duplicate navigation across pages, long policies and bilingual validation.
+- Read Git review configuration from the index or reviewed commit. Reject invalid rules. Keep task boundaries, owners, UTF-16 columns and completed checkboxes consistent. Introduce Agent Context schema 2 with an explicit schema 1 fallback.
+- Refresh subscribed resources after Git and date changes, close watchers on disconnect and reject blank annotation sources. Keep editor scopes stable, preserve the previous tree on errors and move visible mark lookup off the editor thread.
+- Test fresh installations, include third-party notices and restrict packaged files. The Agent package is version 0.3.1.
+
 ## v1.3.0 · AI Agent review marks
 
 - Add local-first virtual code marks through MCP, a standalone CLI and a private loopback workbench. Mark creation never edits source files or stores chat transcripts in the repository.

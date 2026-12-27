@@ -278,11 +278,19 @@ exports.run = async function run() {
         await run('refresh');
     }
     const multi = path.join(root, 'multi.ts');
-    fs.writeFileSync(multi, 'calc(); /* TODO P3 @one */ work(); // FIXME P0 @two\n');
+    const source = 'calc(); /* TODO P3 @one */ work(); // FIXME P0 @two\n';
+    fs.writeFileSync(multi, source);
     const verifyMultiple = async () => {
         const result = await query('path:multi.ts -path:vendor');
         assert.equal(result.count, 2, JSON.stringify(result));
-        assert.equal((await query('owner:two is:urgent')).count, 1);
+        assert.deepEqual(
+            result.rows.map(({ line, column, owner }) => [line, column, owner]).sort((a, b) => a[1] - b[1]),
+            [
+                [1, source.indexOf('/*') + 1, 'one'],
+                [1, source.indexOf('//') + 1, 'two'],
+            ]
+        );
+        assert.equal((await query('owner:two is:urgent -path:vendor')).count, 1);
         assert.equal((await query('owner:one is:urgent')).count, 0);
         assert.equal((await query('text:calc')).count, 0);
         assert.equal((await query('text:work()')).count, 0);

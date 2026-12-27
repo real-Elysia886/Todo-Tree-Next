@@ -20,11 +20,17 @@ async function pack(extractTo) {
         stdio: 'inherit',
     });
     const exe = platform === 'win32' ? 'todo-scanner.exe' : 'todo-scanner';
+    let checkedTarget = false;
     const required = new Map([
         ['extension/dist/bin/' + exe, 'scanner/target/release/' + exe],
         ...[
+            'docs/RELIABILITY.md',
             'dist/dashboard.js',
             'dist/extension.js',
+            'dist/markWorker.js',
+            'dist/extension.js.LICENSE.txt',
+            'resources/icons/license.txt',
+            'resources/js-tokens.LICENSE.txt',
             'webview/dashboard.html',
             'webview/dashboard.css',
             'package.nls.zh-cn.json',
@@ -33,6 +39,14 @@ async function pack(extractTo) {
             'resources/inbox-cn.png',
         ].map((p) => ['extension/' + p, p]),
     ]);
+    const allowed = new Set(['extension.vsixmanifest', '[Content_Types].xml']);
+    const rules = fs.readFileSync('.vscodeignore', 'utf8').split(/\r?\n/);
+    for (const rule of rules)
+        if (rule.startsWith('!') && !rule.includes('*')) allowed.add('extension/' + rule.slice(1).toLowerCase());
+    const bundled = fs.readFileSync('dist/extension.js', 'utf8');
+    for (const [, notice] of bundled.matchAll(/For license information please see ([\w.-]+)/g)) {
+        assert(required.has('extension/dist/' + notice), 'Unverified dependency notice ' + notice);
+    }
     const archive = await promisify(yauzl.open)(out, { lazyEntries: true });
     const read = promisify(archive.openReadStream.bind(archive));
     try {
@@ -42,17 +56,23 @@ async function pack(extractTo) {
             archive.on('entry', (entry) => {
                 (async () => {
                     const name = entry.fileName;
+                    if (name === 'extension.vsixmanifest') {
+                        const xml = (await buffer(await read(entry))).toString('utf8');
+                        assert(xml.includes('TargetPlatform="' + target + '"'), 'Wrong VSIX target');
+                        assert(xml.includes('Version="' + manifest.version + '"'), 'Wrong VSIX version');
+                        checkedTarget = true;
+                    }
                     const native = name.startsWith('extension/dist/bin/');
                     if (native) {
                         assert(required.has(name), 'Unexpected scanner ' + name);
                         if (process.platform !== 'win32')
                             assert((entry.externalFileAttributes >>> 16) & 0o111, 'Missing executable bit');
                     }
-                    assert(
-                        !/\.(ts|map|sqlite|tgz)$|^extension\/(bin|node_modules|output|test|mcp|todo-tree-master)\//.test(name) &&
-                            (!name.endsWith('.txt')||name==='extension/License.txt'),
-                        'Unexpected file ' + name
-                    );
+                    const asset =
+                        /^extension\/resources\/(?:button-icons|icons\/(?:dark|light))\/[a-z-]+\.(?:png|svg)$/.test(
+                            name
+                        );
+                    assert(allowed.has(name) || allowed.has(name.toLowerCase()) || asset, 'Unexpected file ' + name);
                     if (extractTo && name.startsWith('extension/') && !name.endsWith('/')) {
                         const file = path.resolve(extractTo, name);
                         assert(
@@ -78,11 +98,12 @@ async function pack(extractTo) {
             });
             archive.readEntry();
         });
+        assert(checkedTarget, 'No VSIX manifest');
         assert.deepEqual([...required.keys()], [], 'Missing VSIX assets');
     } finally {
         archive.close();
     }
-    console.log('Verified native binary and dashboard assets in ' + out);
+    console.log('Verified target, native binary, dependency notices and allowed assets in ' + out);
 }
 
 async function main() {

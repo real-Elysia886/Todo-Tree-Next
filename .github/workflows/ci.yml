@@ -53,6 +53,9 @@ jobs:
       - name: Test MCP server
         run: npm run mcp:test
 
+      - name: Run ten portable P1 regressions
+        run: node scripts/p1-regression.mjs --project . --headless
+
       - name: Test the local workbench in Chrome
         if: runner.os == 'Linux'
         run: npm run test:workbench
@@ -86,8 +89,27 @@ jobs:
           path: output/agent/*.tgz
           if-no-files-found: error
 
+      - name: Check that local notes stay private
+        run: node -e "require('node:fs').writeFileSync('agent.md','local-only packaging fixture',{flag:'wx'})"
+
       - name: Package and inspect native VSIX
+        if: runner.os != 'Linux'
         run: npm run package:vsix
+
+      - name: Install VS Code for Linux host tests
+        if: runner.os == 'Linux'
+        run: |
+          node <<'NODE'
+          const { downloadAndUnzipVSCode } = require('@vscode/test-electron');
+          downloadAndUnzipVSCode({ version: 'stable', cachePath: process.env.RUNNER_TEMP + '/vscode' })
+            .then(exe => require('node:fs').appendFileSync(process.env.GITHUB_ENV, 'VSCODE_EXECUTABLE=' + exe + '\n'));
+          NODE
+
+      - name: Verify packaged Linux host and all twelve P1 regressions
+        if: runner.os == 'Linux'
+        run: |
+          xvfb-run -a npm run test:vsix
+          xvfb-run -a npm run test:p1
 
       - name: Upload VSIX artifact
         uses: actions/upload-artifact@v4

@@ -96,7 +96,8 @@ it.each(['ordinary', 'vendor-parent'])(
         }
         const client = new Client({ name: 'review', version: '1' });
         try {
-            write('app.ts', 'calc(); /* TODO P3 @one */ work(); // FIXME P0 @two\n- [X] // TODO P0 @done\n');
+            const line = 'calc(); /* TODO P3 @one */ work(); // FIXME P0 @two';
+            write('app.ts', line + '\n- [X] // TODO P0 @done\n');
             git('add', '.');
             await client.connect(
                 new StdioClientTransport({
@@ -124,7 +125,15 @@ it.each(['ordinary', 'vendor-parent'])(
             expect(command.status, command.stderr).toBe(1);
             expect(JSON.parse(command.stdout).findings).toEqual(report.findings);
             expect(report.findings).toHaveLength(1);
-            expect(report.findings[0].task).toBe('// FIXME P0 @two');
+            expect(report.findings[0]).toMatchObject({
+                task: '// FIXME P0 @two',
+                line: 1,
+                column: line.indexOf('//') + 1,
+            });
+            expect(report.added.slice(0, 2).map((item: { column: number }) => item.column)).toEqual([
+                line.indexOf('/*') + 1,
+                line.indexOf('//') + 1,
+            ]);
             const filtered = await invoke('filter_todos', { query });
             expect(filtered.map((f: { column: number }) => f.column)).toEqual([report.findings[0].column]);
             expect(await invoke('filter_todos', { query: 'text:calc' })).toHaveLength(0);

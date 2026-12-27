@@ -1,6 +1,6 @@
 {
   "name": "@real-elysia886/todo-tree-mcp",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Local-first AI code review marks with MCP, a CLI and a private workbench. Includes Git TODO review and optional Rust scanning.",
   "license": "MIT",
   "type": "module",
@@ -11,7 +11,7 @@
   },
   "main": "./dist/mcp/src/index.js",
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && node scripts/check-entry.cjs",
     "start": "node dist/mcp/src/index.js",
     "dev": "tsx src/index.ts",
     "test": "npm run build && vitest run",
