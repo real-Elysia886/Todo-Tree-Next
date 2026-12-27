@@ -44,10 +44,12 @@
         dismissed: ['已忽略', 'Dismissed'],
         exact: ['定位一致', 'In place'],
         moved: ['已自动定位', 'Relocated'],
-        ambiguous: ['多个匹配位置', 'Ambiguous'],
+        ambiguous: ['位置待确认', 'Ambiguous'],
         unavailable: ['文件不可用', 'Unavailable'],
         changed: ['原文已变更', 'Source changed'],
         create: ['创建标记', 'Created'],
+        report: ['再次报告', 'Reported again'],
+        import: ['导入历史', 'History imported'],
         update: ['补充证据', 'Evidence added'],
         resolve: ['确认解决', 'Resolve'],
         accept: ['接纳为 TODO', 'Accept as TODO'],
@@ -168,7 +170,16 @@
                 tr('请使用终端中的完整本地链接重新打开工作台。', 'Reopen the full private link from your terminal.')
             );
         const body = await res.json();
-        if (!res.ok) throw Error(body.error);
+        if (!res.ok) {
+            if (body.error === 'Policy changed; reload and retry.')
+                throw Error(
+                    tr(
+                        '策略已被修改。请关闭对话框并刷新后重试。',
+                        'Policy changed. Close the dialog, refresh and retry.'
+                    )
+                );
+            throw Error(body.error);
+        }
         return body;
     }
     function modal(title, ...children) {
@@ -445,7 +456,13 @@
             }
         }
         if (m.git.commit || m.git.branch)
-            fieldValue('Git', el('code', '', [m.git.branch, m.git.commit?.slice(0, 10)].filter(Boolean).join(' · ')));
+            fieldValue(
+                tr('创建时 Git', 'Git at creation'),
+                el('code', '', [m.git.branch, m.git.commit?.slice(0, 10)].filter(Boolean).join(' · '))
+            );
+        if (m.anchorGit?.commit)
+            fieldValue(tr('重新定位时 Git', 'Git at reattachment'), m.anchorGit.commit.slice(0, 10));
+        if (m.recurrenceOf) fieldValue(tr('历史标记', 'Previous finding'), m.recurrenceOf, copyButton(m.recurrenceOf));
         if (m.assignee) fieldValue(tr('负责人', 'Assigned to'), m.assignee);
         if (o.agent === 'Claude Code' && chat.source === 'launcher' && /^[0-9a-f-]{36}$/i.test(chat.id)) {
             const resume = 'todo-tree-marks claude --resume ' + chat.id;
@@ -459,10 +476,21 @@
         if (closed) add('reopen', 'primary');
         else {
             if (m.status === 'open') add('accept', 'primary');
-            add('resolve', m.status === 'open' ? '' : 'primary');
+            if (m.status === 'review' && !m.currentEvidence)
+                pane.append(
+                    el(
+                        'p',
+                        'verify',
+                        tr(
+                            '验证已过期。请重新打开或定位，再验证当前代码。',
+                            'Evidence expired. Reopen or reattach and verify the current source.'
+                        )
+                    )
+                );
+            else add('resolve', m.status === 'open' ? '' : 'primary');
             add('dismiss');
             add('note');
-            if (loc.state !== 'exact') add('reanchor');
+            add('reanchor');
             if (['accepted', 'review'].includes(m.status)) add('reopen', 'quiet');
         }
         toolbar.append(copyButton(m.handoff, t('handoff')));
@@ -472,7 +500,9 @@
         for (const event of [...events].reverse()) {
             const verb =
                 event.action === 'resolve' && event.via !== 'reviewer'
-                    ? tr('提交验证结果', 'Submitted evidence')
+                    ? event.at === m.currentEvidence && event.round === (m.round ?? 1)
+                        ? tr('本轮验证', 'Current evidence')
+                        : tr('历史验证', 'Previous evidence')
                     : t(event.action);
             const item = group(
                 'event',
@@ -489,6 +519,9 @@
             );
             if (event.via !== 'reviewer')
                 item.append(el('small', '', t(event.actor.conversation.source) + ' · ' + event.actor.conversation.id));
+            if (event.verification) item.append(el('p', '', tr('验证建议 · ', 'Check · ') + event.verification));
+            if (event.git?.commit) item.append(el('small', '', event.git.commit.slice(0, 10)));
+            if (event.range) item.append(el('small', '', rangeLabel(event.range)));
             if (event.note) item.append(el('p', '', event.note));
             if (event.assignee) item.append(el('p', '', tr('分派给 ', 'Assigned to ') + event.assignee));
             if (event.previous) item.append(el('small', '', tr('原位置 ', 'Previous ') + rangeLabel(event.previous)));
@@ -526,6 +559,26 @@
         );
         pane.append(timeline);
     }
+    function singleLine(control) {
+        const max = Number(control.dataset.limit);
+        if (control.value.length > max) {
+            control.focus();
+            throw Error(
+                tr('此字段最多可输入 ' + max + ' 个字符。', 'Use at most ' + max + ' characters in this field.')
+            );
+        }
+        if (!control.value.trim() && control.required) {
+            control.focus();
+            throw Error(tr('请填写此字段，不能只输入空格。', 'Enter a value. Spaces alone are not allowed.'));
+        }
+        if (/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(control.value)) {
+            control.focus();
+            throw Error(
+                tr('此字段只支持单行文字。请移除换行或制表符。', 'Use a single line. Remove line breaks or tabs.')
+            );
+        }
+        return control.value.trim();
+    }
     function create() {
         const file = input('', 1024);
         file.placeholder = 'src/payment.ts';
@@ -536,7 +589,9 @@
             verification = el('textarea');
         for (const node of [reason, verification]) {
             node.rows = 3;
-            node.maxLength = 800;
+            node.required = true;
+            node.dataset.limit = '800';
+            node.placeholder = tr('仅支持单行文字', 'Single line only');
         }
         modal(
             t('new'),
@@ -556,12 +611,13 @@
                     file: file.value,
                     line: Number(line.value),
                     kind: 'user',
-                    reason: reason.value.trim(),
-                    verification: verification.value.trim(),
+                    reason: singleLine(reason),
+                    verification: singleLine(verification),
                 });
                 for (const k of ['search', 'kind', 'agent', 'status']) $(k).value = '';
                 offset = 0;
                 active = result.mark.id;
+                if (result.status === 'duplicate') $('search').value = active;
                 document.body.classList.add('detail-open');
                 await done(
                     result.status === 'created'
@@ -574,7 +630,8 @@
     function review(m, action) {
         const note = el('textarea');
         note.rows = 3;
-        note.maxLength = 1200;
+        note.dataset.limit = '1200';
+        note.placeholder = tr('仅支持单行文字', 'Single line only');
         const assignee = input('', 100);
         const file = input(m.anchor.file, 1024),
             line = input(String(m.location.range?.line || m.anchor.line));
@@ -597,7 +654,7 @@
                     id: m.id,
                     version: m.version,
                     action,
-                    note: note.value.trim() || undefined,
+                    note: singleLine(note) || undefined,
                     assignee: assignee.value.trim() || undefined,
                     range: action === 'reanchor' ? { file: file.value, line: Number(line.value) } : undefined,
                 });
@@ -665,7 +722,8 @@
     }
     function settings() {
         if (!page) return;
-        const original = page.policy;
+        const original = page.policy,
+            expected = page.policyVersion;
         const agentRows = el('div');
         const modeOptions = modes.map((id) => [id, t(id)]);
         function selection(p) {
@@ -710,6 +768,10 @@
             ),
             original.snapshots
         );
+        const preview = check(
+            tr('向 MCP 和 CLI 详情返回当前选区的源码', 'Include the selected source in MCP and CLI details'),
+            original.preview ?? true
+        );
         const rules = new Map();
         function addAgent(rule) {
             const name = input(rule?.agent || '', 100),
@@ -732,14 +794,24 @@
             agentRows.append(block);
         }
         original.agents.forEach(addAgent);
-        const add = btn(tr('＋ 添加 Agent 限制', '+ Add agent restriction'), () => addAgent());
+        const add = btn(tr('＋ 添加 Agent 限制', '+ Add agent restriction'), () => {
+            if (rules.size >= 30)
+                throw Error(
+                    tr(
+                        '最多设置 30 条 Agent 限制，请先移除一条。',
+                        'Remove an existing restriction before adding more than 30.'
+                    )
+                );
+            addAgent();
+        });
         const save = async () => {
             const policy = {
                 workspace: workspace.get(),
                 agents: Array.from(rules.values(), (fn) => fn()),
                 snapshots: snapshot.control.checked,
+                preview: preview.control.checked,
             };
-            await api('policy', { expected: original, policy });
+            await api('policy', { expected, policy });
             await done(tr('策略已保存，之前的授权码已失效。', 'Policy saved. Previous approvals expired.'));
         };
         modal(
@@ -748,6 +820,7 @@
             workspace.hint,
             workspace.box,
             snapshot.wrap,
+            preview.wrap,
             el('hr'),
             el('h3', '', tr('按 Agent 限制', 'Per-agent restrictions')),
             el(

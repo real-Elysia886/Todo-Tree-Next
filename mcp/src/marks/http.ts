@@ -20,7 +20,7 @@ async function parseBody(req: IncomingMessage) {
     let size = 0;
     for await (const chunk of req) {
         size += chunk.length;
-        if (size > 16384) throw new Error('Request is too large.');
+        if (size > (req.url === '/api/policy' ? 65536 : 16384)) throw new Error('Request is too large.');
         chunks.push(chunk);
     }
     return JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -34,6 +34,7 @@ function dispatch(marks: Marks, path: string, input: unknown, demo: boolean) {
             return {
                 workspace: basename(marks.root),
                 demo,
+                policyVersion: marks.store.policyVersion(),
                 policy: marks.store.policy(),
                 pending: marks.store.pending(),
                 ...page,
@@ -53,8 +54,8 @@ function dispatch(marks: Marks, path: string, input: unknown, demo: boolean) {
         }
         case '/api/detail': {
             const { id } = z.object({ id: idSchema }).strict().parse(input);
-            const { m, location, handoff } = marks.detail(id);
-            return { ...m, location, handoff };
+            const { m, location, handoff, currentEvidence } = marks.detail(id);
+            return { ...m, location, handoff, currentEvidence };
         }
         case '/api/create':
             return marks.request(operator, 'workbench', {
@@ -72,7 +73,7 @@ function dispatch(marks: Marks, path: string, input: unknown, demo: boolean) {
         }
         case '/api/policy': {
             const { policy, expected } = z
-                .object({ policy: policySchema, expected: policySchema })
+                .object({ policy: policySchema, expected: z.union([z.number().int().nonnegative(), policySchema]) })
                 .strict()
                 .parse(input);
             return marks.store.configure(policy, expected);

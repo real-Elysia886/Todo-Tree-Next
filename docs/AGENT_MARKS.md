@@ -1,6 +1,6 @@
 # AI Agent review marks
 
-Todo Tree Next v1.3.0 adds a local-first review record for AI-assisted development. It works without VS Code through MCP, the todo-tree-marks CLI and a private loopback workbench. The VS Code extension only shows read-only diagnostics for saved files.
+Todo Tree Next v1.3.1 provides a local-first review record for AI-assisted development. It works without VS Code through MCP, the todo-tree-marks CLI and a private loopback workbench. The VS Code extension only shows read-only diagnostics for saved files.
 
 ## Why this exists
 
@@ -10,10 +10,12 @@ A mark is virtual. It never inserts a TODO comment, changes a source file or sto
 
 ## Start the workbench
 
+With Node.js 22.17+ and the extracted Agent artifact, run `npm install -g ./real-elysia886-todo-tree-mcp-0.3.1.tgz`. Try `todo-tree-marks demo --lang en`, then stop it with Ctrl+C. In the project directory, use `todo-tree-marks serve`. Neither the editor nor the Rust scanner is required. To build from this repository instead, run the following commands.
+
 ~~~sh
-npm run marks:serve
-npm run marks:demo
-npm run marks -- demo --lang en
+npm ci --prefix mcp
+npm run mcp:build
+node mcp/dist/mcp/src/markCli.js serve --root /absolute/path/to/project
 ~~~
 
 The command prints a loopback URL containing a random session key. Keep that URL private. The server accepts only requests from the exact loopback host, the key and a JSON content type. The workbench can search, filter, inspect source anchors, review evidence, reassign a mark, change policy and delete a local record.
@@ -38,14 +40,13 @@ Start the server with the target repository as its second argument.
 }
 ~~~
 
-The launcher should supply a stable conversation ID. Normal MCP output uses a salted reference. The private database retains the original ID for local resume. A conversation URL is accepted only as a plain HTTPS URL without credentials, query parameters or fragments.
+The launcher should supply a stable conversation ID. MCP and CLI responses use the first 12 hexadecimal characters of SHA-256 over the agent name, a NUL separator and the conversation ID. This is deterministic and linkable across projects for the same pair. It is neither an authentication credential nor a guarantee of anonymity. If no ID is supplied, a local identifier lasts for this server process. The private database retains the original ID for local resume. A conversation URL is accepted only as a plain HTTPS URL without credentials, query parameters or fragments.
 
-For Claude Code, use the managed launcher.
+For Claude Code, use the installed launcher in your target directory. For a source checkout replace `todo-tree-marks` with `node /absolute/path/to/mcp/dist/mcp/src/markCli.js`.
 
 ~~~sh
-npm run mcp:build
-node mcp/dist/mcp/src/markCli.js claude -- -p "Review the current changes and record relevant findings"
-node mcp/dist/mcp/src/markCli.js claude --resume <session-id> -- -p "Continue the review"
+todo-tree-marks claude -- -p "Review the current changes and record relevant findings"
+todo-tree-marks claude --resume <session-id> -- -p "Continue the review"
 ~~~
 
 The launcher creates the session ID, configures MCP for the selected repository and rejects forwarded connection and workspace flags. Set TODO_TREE_CLAUDE_PATH to an absolute Claude Code executable when it is not on PATH.
@@ -69,23 +70,33 @@ Automatic mode still requires the agent to explain why the code needs review and
 
 An agent can call create_mark, update_mark or resolve_mark.
 
-- Without explicit approval, the operation returns approval_required and saves nothing.
+- If the policy requires approval and the caller has none, the operation returns `approval_required`. A plain call creates neither a mark nor a pending request. Check `sessionRef`, model and request ID against the workbench before approving.
 - A client with MCP elicitation can ask the user directly when the user requested the operation.
 - A client without elicitation can submit requestApproval: true. The exact request appears in the workbench queue. The user approves or rejects it after checking the agent, operation, file, line, reason and verification. Approval is single-use and expires after five minutes.
 - After approval the agent must retry the identical request. A changed file, policy, actor or argument invalidates the grant.
 - resolve_mark submits evidence and changes the mark to review. Only a human reviewer can close it as resolved.
 - Every update uses an optimistic version. A stale Agent cannot overwrite another Agent's evidence.
-- Two matching findings share one fingerprint. Concurrent Agents produce one mark and one duplicate result.
+- Retries are idempotent. A report from another session links to the same active finding, appends its attribution and verification suggestion and advances the version. A recurrence links to the resolved record. A dismissed finding stays dismissed.
+- An approved operation is tied to the same saved source and range. Reopening or reattaching starts a new verification round. Prior evidence stays in history. A subsequent source change expires evidence and the handoff calls for another check. Use Reattach to correct even an apparently exact match.
+- A noninteractive CLI request using `--request-approval` needs a stable `TODO_TREE_CONVERSATION_ID`. Keep that value on the retry. Do not share the raw ID with another agent.
 
 The history records the tool, actor, source, operation, approval path, note, assignee, source anchor and verification. It omits hidden reasoning and full chat text.
 
 ## Location and privacy guarantees
 
-An anchor stores a relative source path, line and UTF-16 columns, a file hash, a selected-line hash and neighboring line hashes. A changed file is re-located only when there is one safe match. Repeated text is reported as ambiguous and requires manual reattachment.
+An anchor stores a relative source path, line and UTF-16 columns, a file hash, a selected-line hash and neighboring line hashes. A changed file is re-located only when there is one safe match. Repeated text is reported as ambiguous and requires manual reattachment after a file change. Imported anchors without original uniqueness information require the same check. Reattachment records a new source revision and preserves the earlier location.
 
-The private SQLite database is outside the repository by default at ~/.todo-tree-next/marks/<workspace-hash>.sqlite. Set TODO_TREE_MARK_HOME to an absolute directory outside the repository. The database directory is 0700 and the file is 0600 on POSIX systems. The implementation rejects symlinks, hard links, project paths, sensitive source paths and files with unsafe UTF-8 content. Source snapshots are disabled by default.
+The private SQLite database is outside the repository by default at ~/.todo-tree-next/marks/<workspace-hash>.sqlite. Set TODO_TREE_MARK_HOME to an absolute directory outside the repository. The database directory is 0700 and the file is 0600 on POSIX systems. The implementation rejects symlinks, hard links, project paths, sensitive source paths and files with unsafe UTF-8 content. Source snapshots are disabled by default. Enabling snapshots saves full selected lines locally on creation or reattachment. The private workbench also reads current full lines for review. The independent preview switch is on by default and limits `get_mark_context` and CLI `show` to the exact live selection. Disable it for metadata-only mark responses. Positions are one-based UTF-16 columns with an exclusive end. Lists, handoffs and public histories contain no automatic source excerpt. Explicit reasons, notes and verification text may be shared, so keep sensitive information out. Separate source scanning tools still read code.
 
 list_marks and normal MCP context use redacted actor references. The local workbench is the privileged surface for searching private conversation IDs. handoff labels all text as review data and tells the receiving agent to verify it independently.
+
+## Upgrade from 1.3.0 or move a project
+
+The store identity includes the canonical path, directory identity and nearest Git administrative entry. Branch changes and fetches preserve it. A different project at the same path, a new worktree or a moved directory starts empty in manual mode. The directory identity of a non-Git project matters too. Replacing only the contents of an existing directory can preserve identity. Use a separate directory for unrelated work.
+
+- Verify ownership first. In the original project, run `todo-tree-marks import` in an interactive terminal and type `APPROVE` when prompted. This copies the old path-based history and private snapshots to an empty store. If ownership is uncertain, leave it untouched.
+- Before moving a current project, record `todo-tree-marks store-id`. In its new directory use `todo-tree-marks import --from <store-id>` with the same private data home. A store ID is the 64-character database filename without `.sqlite`.
+- The source is opened read-only. A malformed or unsupported import rolls back. Automatic rules and approvals are discarded. Pending reviews return to open. Review each location and re-enable only the rules you need. The source database remains available to the older version. A copy is independent and changes are never synchronized.
 
 ## CLI
 
