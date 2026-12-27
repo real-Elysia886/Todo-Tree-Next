@@ -89,21 +89,28 @@ export class FileWatcher {
                 reject(error);
             });
         });
-        watcher.on('all', (_event, file) => {
-            if (this.stopped) return;
-            const parts = relative(file);
-            const kind = parts.join('/') === '.todo-tree/annotations.json' ? 'annotations' : 'agent-context';
-            if (kind === 'agent-context') this.context = undefined;
-            clearTimeout(this.pending.get(kind));
-            this.pending.set(
-                kind,
-                setTimeout(() => {
-                    this.pending.delete(kind);
-                    this.notify(kind);
-                }, this.debounceMs)
-            );
+        watcher.on('all', (event, file) => {
+            const name = relative(file).join('/');
+            // A new directory can already contain its first file before the OS
+            // starts watching its children. Also handle whole-directory removal.
+            if (name === '.todo-tree' && (event === 'addDir' || event === 'unlinkDir')) this.changed('annotations');
+            this.changed(name === '.todo-tree/annotations.json' ? 'annotations' : 'agent-context');
         });
         return this.ready;
+    }
+
+    // Coalesce successful MCP writes with any corresponding filesystem events.
+    changed(kind: ResourceKind) {
+        if (this.stopped) return;
+        if (kind === 'agent-context') this.context = undefined;
+        clearTimeout(this.pending.get(kind));
+        this.pending.set(
+            kind,
+            setTimeout(() => {
+                this.pending.delete(kind);
+                this.notify(kind);
+            }, this.debounceMs)
+        );
     }
 
     getCachedContext(): Promise<AgentContext> {

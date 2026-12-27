@@ -3,7 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ResourceUpdatedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 
@@ -152,6 +152,18 @@ describe('Compiled stdio server and CI command', () => {
             updates.length = 0;
             writeFileSync(stored, bytes);
             await expect.poll(() => updates.includes(annotations), { timeout: 5000 }).toBe(true);
+            updates.length = 0;
+            saved.annotations[0].message = 'Externally replaced';
+            writeFileSync(stored + '.replacement', JSON.stringify(saved));
+            renameSync(stored + '.replacement', stored);
+            await expect.poll(() => updates.includes(annotations), { timeout: 5000 }).toBe(true);
+            expect((await client.readResource({ uri: annotations })).contents[0].text).toContain('Externally replaced');
+            updates.length = 0;
+            expect(await invoke('clear_annotations')).toEqual({ cleared: 1 });
+            await expect.poll(() => updates.includes(annotations), { timeout: 5000 }).toBe(true);
+            expect(
+                JSON.parse((await client.readResource({ uri: annotations })).contents[0].text as string).annotations
+            ).toEqual([]);
             await client.unsubscribeResource({ uri: annotations });
         } finally {
             await client.close();

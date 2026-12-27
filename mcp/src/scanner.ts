@@ -73,10 +73,20 @@ function runScannerWithConfig<T>(config: ScannerConfig, command: string, args: s
     });
 }
 
-export function scanWorkspace(root: string, config: ScannerConfig): Promise<ScannerMatch[]> {
-    return runScannerWithConfig<ScanOutput>(config, 'scan-workspace', ['--root', root]).then((output) =>
-        output.items.map(toMatch)
-    );
+export async function scanWorkspace(
+    root: string,
+    config: ScannerConfig,
+    include?: (match: ScannerMatch, relativeFile: string) => boolean
+): Promise<ScannerMatch[]> {
+    const output = await runScannerWithConfig<ScanOutput>(config, 'scan-workspace', ['--root', root]);
+    const matches = output.items.map(toMatch);
+    // Rust canonicalizes both paths. Mixing its long paths with a Windows 8.3
+    // launch directory would expose parent directories to path filters.
+    return include
+        ? matches.filter((match) =>
+              include(match, path.relative(output.workspace, match.fsPath).split(path.sep).join('/'))
+          )
+        : matches;
 }
 
 export function scanFile(root: string, filename: string, config: ScannerConfig): Promise<ScannerMatch[]> {

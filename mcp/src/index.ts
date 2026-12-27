@@ -204,11 +204,10 @@ server.tool(
         const caseSensitive = params.caseSensitive ?? false;
         if (params.caseSensitive !== undefined) config.caseSensitive = params.caseSensitive;
 
-        const matches = await scanner.scanWorkspace(root, config);
         const matcher = createMatcher(params.query, caseSensitive);
-        const filtered = matches.filter((m) =>
+        const filtered = await scanner.scanWorkspace(root, config, (m, relativeFile) =>
             matcher({
-                fsPath: path.relative(root, m.fsPath).split(path.sep).join('/'),
+                fsPath: relativeFile,
                 actualTag: m.scanner.tag,
                 ...m.scanner,
                 label: m.scanner.task ?? m.match.slice(m.column - 1).trim(),
@@ -242,6 +241,7 @@ server.tool(
         const root = resolveRoot(params.root);
         reviewMarks.checkLegacy();
         const stored = addAnnotations(root, params.annotations);
+        watchers.get(root)?.watcher.changed('annotations');
         return { content: [{ type: 'text', text: JSON.stringify({ stored }) }] };
     }
 );
@@ -263,6 +263,7 @@ server.tool(
         const root = resolveRoot(params.root);
         reviewMarks.checkLegacy();
         const cleared = clearAnnotations(root, params.source);
+        watchers.get(root)?.watcher.changed('annotations');
         return { content: [{ type: 'text', text: JSON.stringify({ cleared }) }] };
     }
 );
