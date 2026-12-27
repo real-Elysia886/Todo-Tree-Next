@@ -1,5 +1,7 @@
 import * as chokidar from 'chokidar';
 import * as path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { homedir } from 'node:os';
 import { loadConfig } from './config.js';
 import * as scanner from './scanner.js';
 import type { AgentContext } from './types.js';
@@ -11,7 +13,22 @@ export class FileWatcher {
     private pending = new Map<ResourceKind, ReturnType<typeof setTimeout>>();
     private context?: Promise<AgentContext>;
     private ready?: Promise<void>;
-    private readonly ignored = new Set(['.git', 'node_modules', 'dist', 'build', 'coverage', 'target']);
+    private midnight?: ReturnType<typeof setTimeout>;
+    private stopped = false;
+
+    private rollover() {
+        const day = 86400000;
+        this.midnight = setTimeout(
+            () => {
+                if (this.stopped) return;
+                this.context = undefined;
+                this.notify('agent-context');
+                this.rollover();
+            },
+            day - (Date.now() % day) + 1
+        );
+        this.midnight.unref();
+    }
 
     constructor(
         private root: string,
@@ -22,11 +39,48 @@ export class FileWatcher {
     start(): Promise<void> {
         if (this.ready) return this.ready;
         const relative = (file: string) => path.relative(this.root, file).split(path.sep);
-        const watcher = (this.watcher = chokidar.watch(this.root, {
-            ignored: (file) => relative(file).some((segment) => this.ignored.has(segment)),
+        const targets = [this.root];
+        try {
+            // Worktrees keep their index and branch refs outside the project directory.
+            const git = execFileSync(
+                'git',
+                [
+                    'rev-parse',
+                    '--path-format=absolute',
+                    '--git-path',
+                    'index',
+                    '--git-path',
+                    'HEAD',
+                    '--git-path',
+                    'refs',
+                    '--git-path',
+                    'packed-refs',
+                ],
+                {
+                    cwd: this.root,
+                    encoding: 'utf8',
+                    timeout: 2500,
+                    windowsHide: true,
+                    stdio: ['ignore', 'pipe', 'ignore'],
+                }
+            );
+            for (const file of git.trimEnd().split(/\r?\n/)) if (path.isAbsolute(file)) targets.push(file);
+        } catch {
+            /* Standalone folders have no Git metadata. */
+        }
+        const external = process.env.TODO_TREE_CONFIG ?? path.join(homedir(), '.config', 'todo-tree', 'config.json');
+        targets.push(path.resolve(external));
+        this.rollover();
+        const watcher = (this.watcher = chokidar.watch(targets, {
+            ignored: (file) => {
+                const parts = relative(file);
+                const git = parts.indexOf('.git');
+                if (git >= 0 && parts.length > git + 1)
+                    return !['index', 'HEAD', 'refs', 'packed-refs', 'logs'].includes(parts[git + 1]);
+                return parts.includes('node_modules') || parts[0] === 'dist' || parts[0] === 'target';
+            },
             ignoreInitial: true,
             followSymlinks: false,
-            depth: 20,
         }));
         this.ready = new Promise((resolve, reject) => {
             watcher.once('ready', resolve);
@@ -36,6 +90,7 @@ export class FileWatcher {
             });
         });
         watcher.on('all', (_event, file) => {
+            if (this.stopped) return;
             const parts = relative(file);
             const kind = parts.join('/') === '.todo-tree/annotations.json' ? 'annotations' : 'agent-context';
             if (kind === 'agent-context') this.context = undefined;
@@ -55,14 +110,19 @@ export class FileWatcher {
         if (this.context) return this.context;
         const promise = scanner.getAgentContext(this.root, loadConfig(this.root));
         this.context = promise;
-        // Do not let a rejected or late response overwrite a newer generation.
-        promise.catch(() => {
+        // Coalesce concurrent requests only. Git refs, external config and the UTC day
+        // may change without a notification inside this directory.
+        const release = () => {
             if (this.context === promise) this.context = undefined;
-        });
+        };
+        promise.then(release, release);
         return promise;
     }
 
     async stop() {
+        if (this.stopped) return;
+        this.stopped = true;
+        clearTimeout(this.midnight);
         for (const timer of this.pending.values()) clearTimeout(timer);
         this.pending.clear();
         this.context = undefined;

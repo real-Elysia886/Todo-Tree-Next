@@ -26,6 +26,21 @@ describe('annotations', () => {
         }
     });
 
+    it('rejects empty sources without changing the persisted bytes', () => {
+        addAnnotations(
+            tmpDir,
+            ['A', 'B'].map((source) => ({ file: 'a.ts', line: 1, message: 'Test', source }))
+        );
+        const file = path.join(tmpDir, '.todo-tree', 'annotations.json'),
+            before = fs.readFileSync(file);
+        for (const source of ['', ' ', '\t']) {
+            expect(() => clearAnnotations(tmpDir, source)).toThrow();
+            expect(fs.readFileSync(file)).toEqual(before);
+        }
+        expect(clearAnnotations(tmpDir, 'A')).toBe(1);
+        expect(loadAnnotations(tmpDir).annotations[0].source).toBe('B');
+    });
+
     it('loads empty annotations when no file exists', () => {
         const store = loadAnnotations(tmpDir);
         expect(store.version).toBe(1);

@@ -3,7 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ResourceUpdatedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 
@@ -107,6 +107,32 @@ describe('Compiled stdio server and CI command', () => {
             writeFileSync(file, '// TODO P2 @second\n');
             await expect.poll(() => updates.includes(uri), { timeout: 4500 }).toBe(true);
             expect((await resource()).items[0].assignee).toBe('second');
+            updates.length = 0;
+            git('add', '.');
+            await expect.poll(() => updates.includes(uri), { timeout: 5000 }).toBe(true);
+            expect((await resource()).items[0].gitStatus).toBe('staged');
+            git(
+                '-c',
+                'user.name=Test',
+                '-c',
+                'user.email=fixture@example.invalid',
+                'commit',
+                '-qm',
+                'saved',
+                '--no-gpg-sign'
+            );
+            await expect.poll(async () => (await resource()).items[0].gitStatus).toBeUndefined();
+            mkdirSync(path.join(root, 'build'));
+            updates.length = 0;
+            writeFileSync(path.join(root, 'build', 'task.ts'), '// TODO P2 @build');
+            await expect.poll(() => updates.includes(uri), { timeout: 5000 }).toBe(true);
+            expect((await resource()).items.some((i: { assignee: string }) => i.assignee === 'build')).toBe(true);
+            updates.length = 0;
+            git('checkout', '-q', 'main');
+            await expect.poll(() => updates.includes(uri), { timeout: 5000 }).toBe(true);
+            const direct = await invoke('get_agent_context', {});
+            expect((await resource()).items).toEqual(direct.items);
+            expect(direct.items.some((i: { assignee: string }) => i.assignee === 'alice')).toBe(true);
             await client.unsubscribeResource({ uri });
             const annotations = 'todo-tree://annotations/' + encodeURIComponent(root);
             await client.subscribeResource({ uri: annotations });
@@ -116,11 +142,21 @@ describe('Compiled stdio server and CI command', () => {
             await expect.poll(() => updates.includes(annotations), { timeout: 4500 }).toBe(true);
             const saved = JSON.parse((await client.readResource({ uri: annotations })).contents[0].text as string);
             expect(saved.annotations[0].message).toBe('Review due date');
+            const stored = path.join(root, '.todo-tree', 'annotations.json');
+            const bytes = readFileSync(stored);
+            for (const source of ['', '  ']) {
+                const invalid = await client.callTool({ name: 'clear_annotations', arguments: { source } });
+                expect(invalid.isError).toBe(true);
+                expect(readFileSync(stored)).toEqual(bytes);
+            }
+            updates.length = 0;
+            writeFileSync(stored, bytes);
+            await expect.poll(() => updates.includes(annotations), { timeout: 5000 }).toBe(true);
             await client.unsubscribeResource({ uri: annotations });
         } finally {
             await client.close();
             rmSync(root, { recursive: true, force: true, maxRetries: 4 });
             rmSync(root + '-private', { recursive: true, force: true, maxRetries: 4 });
         }
-    }, 25000);
+    }, 45000);
 });

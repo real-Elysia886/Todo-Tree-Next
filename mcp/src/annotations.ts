@@ -52,6 +52,7 @@ export function addAnnotations(root: string, annotations: AgentAnnotation[]): nu
 }
 
 export function clearAnnotations(root: string, source?: string): number {
+    if (source !== undefined && !source.trim()) throw new Error('Expected a nonempty annotation source.');
     const store = loadAnnotations(root);
     const before = store.annotations.length;
     if (source) {
