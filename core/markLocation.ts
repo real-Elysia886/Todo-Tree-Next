@@ -8,6 +8,7 @@ export type Anchor = Required<Span> & {
     fileHash: string;
     lineHash: string;
     firstLineLength?: number;
+    repeated?: boolean;
     before?: string;
     after?: string;
 };
@@ -15,6 +16,7 @@ export type Location = {
     state: 'exact' | 'moved' | 'ambiguous' | 'changed' | 'unavailable';
     range?: Required<Span>;
     lines?: string[];
+    sourceHash?: string;
 };
 
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -90,7 +92,21 @@ function position(lines: string[], s: Span): Required<Span> {
         throw new Error(
             'Invalid source range. Use 1-based lines and UTF-16 columns, exclusive end column, at most 20 lines.'
         );
+    for (const [text, offset] of [
+        [lines[line - 1], column - 1],
+        [lines[endLine - 1], endColumn - 1],
+    ] as const) {
+        if (/[\ud800-\udbff]/.test(text.charAt(offset - 1)) && /[\udc00-\udfff]/.test(text.charAt(offset)))
+            throw new Error('Invalid UTF-16 boundary.');
+    }
     return { file: relativeFile(s.file), line, column, endLine, endColumn };
+}
+
+export function selection(lines: string[], range: Required<Span>) {
+    const out = lines.slice();
+    out[out.length - 1] = out[out.length - 1].slice(0, range.endColumn - 1);
+    out[0] = out[0].slice(range.column - 1);
+    return out;
 }
 
 export function capture(root: string, s: Span) {
@@ -100,42 +116,67 @@ export function capture(root: string, s: Span) {
     const excerpt = lines.slice(start, range.endLine);
     const text = excerpt.join('\n');
     if (!text.trim() || text.length > 8000) throw new Error('Select non-empty source up to 8000 characters.');
+    if (!selection(excerpt, range).join('\n').trim()) throw new Error('Select non-empty source.');
+    const repeated = lines.some(
+        (v, i) => i !== start && v === excerpt[0] && excerpt.every((s, n) => lines[i + n] === s)
+    );
     const anchor: Anchor = {
         ...range,
         fileHash: hash,
         lineHash: digest(text),
         firstLineLength: excerpt[0].length,
+        repeated,
         before: start ? digest(lines[start - 1]) : undefined,
         after: range.endLine < lines.length ? digest(lines[range.endLine]) : undefined,
     };
     return { anchor, excerpt };
 }
 
-function matchSource({ hash, lines }: ReturnType<typeof readSource>, a: Anchor, preview: boolean): Location {
+type Index = Map<number, Map<string, number[]>>;
+function matchSource(
+    { hash, lines }: ReturnType<typeof readSource>,
+    a: Anchor,
+    preview: boolean,
+    index?: Index
+): Location {
     const size = a.endLine - a.line + 1;
     const at = (start: number): Location => ({
         state: start === a.line - 1 ? 'exact' : 'moved',
         range: position(lines, { ...a, line: start + 1, endLine: start + size }),
+        sourceHash: hash,
         ...(preview ? { lines: lines.slice(start, start + size) } : {}),
     });
     if (hash === a.fileHash) return at(a.line - 1);
-    // Never pick the nearest occurrence of a repeated statement by distance alone.
-    const candidates: number[] = [];
-    const contextual: number[] = [];
-    for (let i = 0; i <= lines.length - size; i++) {
-        if (a.firstLineLength !== undefined && lines[i].length !== a.firstLineLength) continue;
-        if (digest(lines.slice(i, i + size).join('\n')) !== a.lineHash) continue;
-        candidates.push(i);
-        if (
-            (a.before || a.after) &&
-            (!a.before || (i > 0 && digest(lines[i - 1]) === a.before)) &&
-            (!a.after || (i + size < lines.length && digest(lines[i + size]) === a.after))
-        )
-            contextual.push(i);
+    // One pass per span length for all visible marks. Compare the original context when
+    // resolving repeated statements, even if only one copy remains in the new file.
+    let byDigest = index?.get(size);
+    if (!byDigest) {
+        byDigest = new Map();
+        for (let i = 0; i <= lines.length - size; i++) {
+            if (!index && a.firstLineLength !== undefined && lines[i].length !== a.firstLineLength) continue;
+            const hash = digest(size === 1 ? lines[i] : lines.slice(i, i + size).join('\n'));
+            if (!index && hash !== a.lineHash) continue;
+            const previous = byDigest.get(hash);
+            if (previous) previous.push(i);
+            else byDigest.set(hash, [i]);
+        }
+        index?.set(size, byDigest);
     }
-    if (candidates.length === 1) return at(candidates[0]);
-    if (contextual.length === 1) return at(contextual[0]);
-    return { state: candidates.length ? 'ambiguous' : 'changed' };
+    const candidates = byDigest.get(a.lineHash) ?? [];
+    if (!candidates.length) return { state: 'changed' };
+    // Old stores do not say whether the original selection appeared more than once.
+    // A single surviving copy is not proof of identity after an edit.
+    if (a.repeated !== false || candidates.length !== 1) return { state: 'ambiguous' };
+    const start = candidates[0];
+    // If an enclosing declaration changed, a trailing brace alone could match
+    // an unrelated function. Ask the reviewer when the nearby context is lost.
+    const before = start > 0 ? lines[start - 1] : undefined;
+    const after = lines[start + size];
+    const sameBefore = before !== undefined && digest(before) === a.before;
+    const sameAfter = after !== undefined && digest(after) === a.after;
+    if (a.before && a.after && !sameBefore && (!sameAfter || !after?.replace(/[\s)}\];,]/gu, '')))
+        return { state: 'ambiguous' };
+    return at(start);
 }
 
 export function locate(root: string, a: Anchor, preview = false): Location {
@@ -151,7 +192,8 @@ export function locateVisible(root: string, file: string, anchors: Anchor[], doc
     if (!anchors.length) return [];
     const source = readSource(root, file);
     if (source.hash !== digest(document.replace(/\r\n?/g, '\n'))) return [];
-    return anchors.map((a) => (a.file === file ? matchSource(source, a, false) : { state: 'unavailable' }));
+    const index: Index = new Map();
+    return anchors.map((a) => (a.file === file ? matchSource(source, a, false, index) : { state: 'unavailable' }));
 }
 
 export function revision(root: string) {

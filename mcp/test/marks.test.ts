@@ -68,8 +68,11 @@ describe('local agent policy, anchoring and history', () => {
         await expect(create()).rejects.toThrow('disabled');
         expect(() => marks.store.approve(p.requestId)).toThrow('disabled');
         policy('manual');
-        expect((await create()).status).toBe('approval_required');
-        marks.store.approve(p.requestId);
+        const fresh = await create();
+        if (fresh.status !== 'approval_required') throw Error();
+        expect(fresh.requestId).not.toBe(p.requestId);
+        expect(() => marks.store.approve(p.requestId)).toThrow('Unknown');
+        marks.store.approve(fresh.requestId);
         const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 300100);
         try {
             expect((await create()).status).toBe('approval_required');

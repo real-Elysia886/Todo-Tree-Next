@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { workspaceRoot } from '../../core/markLocation.js';
+import { projectIdentity } from '../../core/markReader.js';
 import { parseArgs } from 'node:util';
 import { createInterface } from 'node:readline/promises';
 import { z } from 'zod';
@@ -15,6 +17,8 @@ const help = [
     '  serve [--port 0]                         private loopback workbench (interactive)',
     '  policy                                   effective policy for this launcher',
     '  mode off|manual|uncertain|core|strict|custom [--kinds uncertain,critical] [--agent NAME]',
+    '  store-id                                 identify the current private store before moving a project',
+    '  import [--from STORE_ID]                 copy old history into an empty project (interactive)',
     '  approve REQUEST_ID                       one operation, five minutes (interactive)',
     '  --request-approval                       explicitly queue non-interactive create/update/resolve for approval',
     '  list [--status S] [--kind K] [--agent A] [--search TEXT] [--limit N] [--offset N]',
@@ -76,6 +80,7 @@ async function main() {
             action: s,
             version: s,
             resume: s,
+            from: s,
             'request-approval': { type: 'boolean' },
             lang: s,
         },
@@ -94,6 +99,7 @@ async function main() {
     }
     if (split >= 0 || v.resume !== undefined)
         throw new Error('Only the claude command accepts forwarded arguments or --resume.');
+    if (cmd === 'store-id') return output(projectIdentity(workspaceRoot(v.root ?? process.cwd())));
     if (cmd === 'serve') interactive();
     if (cmd === 'demo' && v.root) throw new Error('Demo does not use a project.');
     const demo =
@@ -140,9 +146,26 @@ async function main() {
                 process.once('SIGTERM', stop);
                 return;
             }
+            case 'import': {
+                interactive();
+                if (v.from && !/^[a-f0-9]{64}$/.test(v.from))
+                    throw new Error('Expected the database file name without .sqlite');
+                if (
+                    !(await confirm(
+                        'Copy history and private snapshots from ' +
+                            (v.from ?? 'the legacy database for this path') +
+                            ' to ' +
+                            marks.root +
+                            '? Confirm ownership first. Policy will reset to manual.'
+                    ))
+                )
+                    throw new Error('Cancelled.');
+                return output(marks.store.importHistory(v.from));
+            }
             case 'policy':
                 return output(marks.policy(session()));
             case 'mode': {
+                const revision = marks.store.policyVersion();
                 const old = marks.store.policy();
                 const rule = { mode: arg, kinds: v.kinds?.split(',') };
                 const next = policySchema.parse(
@@ -158,7 +181,7 @@ async function main() {
                 );
                 if (!(await confirm('Change mark policy for ' + marks.root + ' to ' + JSON.stringify(next) + '?')))
                     throw new Error('Cancelled.');
-                return output(marks.store.configure(next, old));
+                return output(marks.store.configure(next, revision));
             }
             case 'approve': {
                 interactive();

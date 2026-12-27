@@ -75,6 +75,7 @@ export const policySchema = z
             .max(30)
             .default([]),
         snapshots: z.boolean().default(false),
+        preview: z.boolean().optional(),
     })
     .strict()
     .superRefine((p, ctx) => {
@@ -99,6 +100,11 @@ export type Event = {
     assignee?: string;
     via: 'automatic' | 'grant' | 'prompt' | 'reviewer';
     previous?: Anchor;
+    round?: number;
+    sourceHash?: string;
+    verification?: string;
+    range?: Required<Span>;
+    git?: Mark['git'];
 };
 export type Mark = MarkSummary & {
     created: string;
@@ -108,6 +114,9 @@ export type Mark = MarkSummary & {
     origin: Actor;
     git: { branch?: string; commit?: string };
     snapshot?: string[];
+    round?: number;
+    recurrenceOf?: string;
+    anchorGit?: { branch?: string; commit?: string };
     history: Event[];
 };
 export type Input = z.infer<typeof createSchema>;
@@ -142,9 +151,11 @@ export function effective(p: Policy, actor: Actor) {
         enabled,
         automatic,
         snapshots: p.snapshots,
+        preview: p.preview ?? true,
         agent: actor.agent,
         source: actor.source,
         conversationSource: actor.conversation.source,
+        sessionRef: publicActor(actor).sessionRef,
         requiresApproval: kinds.filter((k) => enabled && !automatic.includes(k)),
         kinds,
     };
@@ -222,14 +233,41 @@ export function publicMark(m: Mark, details = false) {
         git,
         symbol,
         origin: publicActor(origin),
+        round: m.round ?? 1,
+        recurrenceOf: m.recurrenceOf,
+        anchorGit: m.anchorGit,
         anchor: { file, line, column, endLine, endColumn } satisfies Span,
         ...(details
             ? {
-                  history: history.map(({ actor, previous, ...e }) => ({
-                      ...e,
-                      actor: publicActor(actor),
-                      ...(previous ? { previous: { file: previous.file, line: previous.line } } : {}),
-                  })),
+                  history: history.map(
+                      ({
+                          actor,
+                          previous,
+                          at,
+                          via,
+                          tool,
+                          action,
+                          round,
+                          git,
+                          note,
+                          assignee,
+                          verification,
+                          range,
+                      }) => ({
+                          at,
+                          via,
+                          tool,
+                          action,
+                          round,
+                          git,
+                          note,
+                          assignee,
+                          verification,
+                          actor: publicActor(actor),
+                          range,
+                          ...(previous ? { previous: { file: previous.file, line: previous.line } } : {}),
+                      })
+                  ),
               }
             : {}),
     };

@@ -95,7 +95,7 @@ export function registerMarks(server: McpServer, root: string) {
         'get_mark_context',
         {
             description:
-                'Inspect current source location, verification steps, handoff and history. Never assume a changed or ambiguous location is current.',
+                'Inspect current location, the selected text if previews are allowed, verification steps, handoff and history. Never assume a changed or ambiguous location is current.',
             inputSchema: { id: idSchema },
             annotations: readOnly,
         },
@@ -145,6 +145,7 @@ export function registerMarks(server: McpServer, root: string) {
         },
         close() {
             service?.close();
+            service = undefined;
         },
     };
 }
