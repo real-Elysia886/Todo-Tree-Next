@@ -21,7 +21,14 @@ export function claudeArgs(root: string, extra: string[], resume?: string) {
         throw new Error(
             'Use todo-tree-marks claude --resume UUID for an existing session. Connection and workspace options are managed by the launcher.'
         );
-    const env = { TODO_TREE_AGENT: 'Claude Code', TODO_TREE_CONVERSATION_ID: id };
+    const env: Record<string, string> = { TODO_TREE_AGENT: 'Claude Code', TODO_TREE_CONVERSATION_ID: id };
+    // Claude Code treats MCP `env` as an explicit environment rather than merging
+    // the launcher's process environment. Preserve local storage and scanner
+    // overrides so the managed server uses the same workspace configuration.
+    for (const name of ['TODO_TREE_MARK_HOME', 'TODO_TREE_SCANNER_PATH']) {
+        const value = process.env[name];
+        if (value) env[name] = value;
+    }
     const server = {
         type: 'stdio',
         command: process.execPath,
@@ -34,6 +41,7 @@ export function claudeArgs(root: string, extra: string[], resume?: string) {
         id,
         '--mcp-config',
         config,
+        '--strict-mcp-config',
         '--append-system-prompt',
         'For Todo Tree review marks: ' + instructions,
         ...extra,
