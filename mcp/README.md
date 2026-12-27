@@ -114,7 +114,12 @@ The two legacy annotation writes are disabled by default. They require a launche
 
 ## Resources and subscriptions
 
-Build the URI by appending `encodeURIComponent(absoluteWorkspacePath)` to `todo-tree://agent-context/` or `todo-tree://annotations/`. The payload is JSON. An ordinary read starts no watcher. Subscribe to receive resource-updated notifications and read again to get the latest value. File changes and Git index or ref updates are debounced by 300 ms. A UTC day change also refreshes context. Simultaneous reads may share an in-flight scan. Later reads are fresh. Closing the client or unsubscribing from the last URI for a root releases its watcher. Annotations are local files and separate from VS Code’s transient diagnostics.
+Build the URI by appending `encodeURIComponent(absoluteWorkspacePath)` to `todo-tree://agent-context/` or `todo-tree://annotations/`. The payload is JSON. An ordinary read starts no watcher. Subscribe to receive resource-updated notifications and read again to get the latest value.
+
+- Agent Context watches the workspace, Git index and refs. Changes are debounced by 300 ms. A UTC day change also refreshes context. Simultaneous reads may share an in-flight scan. Later reads are fresh.
+- An annotation subscription checks only the metadata of `.todo-tree/annotations.json` every 400 ms. It coalesces notifications over 300 ms, including writes by MCP. External edits, replacements and directory recreation can take one polling interval plus the debounce time to appear. Annotations are separate from VS Code’s transient diagnostics.
+
+Each resource releases its watcher when the client unsubscribes from its last URI for that root. Disconnecting releases both.
 
 ## Configuration
 

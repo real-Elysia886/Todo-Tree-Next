@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { closeSync, fstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
 import * as path from 'node:path';
 
 export type Span = { file: string; line: number; column?: number; endLine?: number; endColumn?: number };
@@ -196,7 +196,23 @@ export function locateVisible(root: string, file: string, anchors: Anchor[], doc
     return anchors.map((a) => (a.file === file ? matchSource(source, a, false, index) : { state: 'unavailable' }));
 }
 
+// Use the same repository boundary for project ownership and revision metadata.
+// Worktrees and submodules can have a .git file instead of a directory.
+export function gitEntry(root: string) {
+    let dir = root;
+    for (;;) {
+        const entry = path.join(dir, '.git');
+        const info = lstatSync(entry, { throwIfNoEntry: false });
+        if (info?.isSymbolicLink()) throw new Error('Expected an unlinked Git directory or worktree file.');
+        if (info) return entry;
+        if (dir === path.dirname(dir)) return undefined;
+        dir = path.dirname(dir);
+    }
+}
+
 export function revision(root: string) {
+    // A plain folder needs no Git processes while its mark transaction is open.
+    if (!gitEntry(root)) return {};
     const git = (...args: string[]) => {
         try {
             return (

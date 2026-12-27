@@ -6,6 +6,7 @@ import { basename, join } from 'node:path';
 import { Marks } from '../src/marks/service.js';
 import { session, type Input, type Policy } from '../src/marks/model.js';
 import { connect, dataFile, readQueue } from '../../core/markReader.js';
+import { revision } from '../../core/markLocation.js';
 import { serve } from '../src/marks/http.js';
 
 const cfg: Policy = { workspace: { mode: 'strict' }, agents: [], snapshots: false };
@@ -65,11 +66,16 @@ describe('workspace ownership and migration', () => {
         expect(m.policy(a).mode).toBe('strict');
     });
     it('keeps identity on checkout and fetch, separates worktrees and detects a new Git directory', async () => {
+        expect(revision(root)).toEqual({});
         git('init', '-q', '-b', 'main');
         m.close();
         m = new Marks(root);
         git('add', '.');
         git('commit', '-qm', 'base');
+        const nested = join(root, 'src');
+        mkdirSync(nested);
+        const commit = git('rev-parse', 'HEAD').toString().trim();
+        expect(revision(nested)).toEqual({ branch: 'main', commit });
         m.store.configure(cfg);
         await createMark();
         git('checkout', '-qb', 'next');
@@ -78,6 +84,7 @@ describe('workspace ownership and migration', () => {
         const second = join(base, 'sibling', 'project');
         mkdirSync(join(base, 'sibling'));
         git('worktree', 'add', '-q', '--detach', second, 'main');
+        expect(revision(second)).toEqual({ branch: undefined, commit });
         const sibling = new Marks(second);
         try {
             expect(sibling.policy(a).mode).toBe('manual');
@@ -89,7 +96,7 @@ describe('workspace ownership and migration', () => {
         git('init', '-q', '-b', 'new');
         expect(() => m.policy(a)).toThrow('Workspace changed');
         expect(readQueue(root)).toEqual([]);
-    });
+    }, 20000);
     it.each([1, 2])('copies v%i marks with history but never grants, policy or old verification', async (version) => {
         const mark = await createMark();
         const prev = m.store.get(mark.id);

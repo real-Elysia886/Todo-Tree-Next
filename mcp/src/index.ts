@@ -14,7 +14,7 @@ import { loadAnnotations, addAnnotations, clearAnnotations } from './annotations
 import { evaluate } from '../../core/policy.js';
 import { formatMarkdown, formatJson, getDefaultBaseBranch } from './debtReport.js';
 import { createBranchTodoRisk, getChangedFilesSinceBase } from './branchRisk.js';
-import { FileWatcher } from './watcher.js';
+import { FileWatcher, type ResourceKind } from './watcher.js';
 import { instructions, registerMarks } from './marks/protocol.js';
 
 const server = new McpServer(
@@ -27,14 +27,17 @@ const server = new McpServer(
 
 interface Subscription {
     watcher: FileWatcher;
-    uris: Map<string, string>;
+    uris: Set<string>;
 }
-const watchers = new Map<string, Subscription>();
+const watchers: Record<ResourceKind, Map<string, Subscription>> = {
+    'agent-context': new Map(),
+    annotations: new Map(),
+};
 
 function resourceKey(uri: string) {
     const match = /^todo-tree:\/\/(agent-context|annotations)\/(.+)$/.exec(uri);
     if (!match) throw new Error('Unknown Todo Tree resource');
-    return { kind: match[1], root: resolveRoot(decodeURIComponent(match[2])) };
+    return { kind: match[1] as ResourceKind, root: resolveRoot(decodeURIComponent(match[2])) };
 }
 
 // Use the startup directory as the common boundary for tools, writes and subscriptions.
@@ -75,21 +78,25 @@ function getConfig(root: string) {
 // A plain read is stateless. Bind OS watchers to active subscriptions only.
 server.server.setRequestHandler(SubscribeRequestSchema, async ({ params: { uri } }) => {
     const { root, kind } = resourceKey(uri);
-    let subscription = watchers.get(root);
+    const active = watchers[kind];
+    let subscription = active.get(root);
     if (!subscription) {
-        const uris = new Map<string, string>();
-        const watcher = new FileWatcher(root, (changed) => {
-            for (const [address, type] of uris)
-                if (type === changed) void server.server.sendResourceUpdated({ uri: address }).catch(() => {});
-        });
+        const uris = new Set<string>();
+        const watcher = new FileWatcher(
+            root,
+            () => {
+                for (const address of uris) void server.server.sendResourceUpdated({ uri: address }).catch(() => {});
+            },
+            kind
+        );
         subscription = { watcher, uris };
-        watchers.set(root, subscription);
+        active.set(root, subscription);
     }
-    subscription.uris.set(uri, kind);
+    subscription.uris.add(uri);
     try {
         await subscription.watcher.start();
     } catch (error) {
-        if (watchers.get(root) === subscription) watchers.delete(root);
+        if (active.get(root) === subscription) active.delete(root);
         await subscription.watcher.stop();
         throw error;
     }
@@ -97,10 +104,10 @@ server.server.setRequestHandler(SubscribeRequestSchema, async ({ params: { uri }
 });
 
 server.server.setRequestHandler(UnsubscribeRequestSchema, async ({ params: { uri } }) => {
-    const { root } = resourceKey(uri);
-    const subscription = watchers.get(root);
+    const { root, kind } = resourceKey(uri);
+    const subscription = watchers[kind].get(root);
     if (subscription?.uris.delete(uri) && !subscription.uris.size) {
-        watchers.delete(root);
+        watchers[kind].delete(root);
         await subscription.watcher.stop();
     }
     return {};
@@ -241,7 +248,7 @@ server.tool(
         const root = resolveRoot(params.root);
         reviewMarks.checkLegacy();
         const stored = addAnnotations(root, params.annotations);
-        watchers.get(root)?.watcher.changed('annotations');
+        watchers.annotations.get(root)?.watcher.annotationsSaved();
         return { content: [{ type: 'text', text: JSON.stringify({ stored }) }] };
     }
 );
@@ -263,7 +270,7 @@ server.tool(
         const root = resolveRoot(params.root);
         reviewMarks.checkLegacy();
         const cleared = clearAnnotations(root, params.source);
-        watchers.get(root)?.watcher.changed('annotations');
+        watchers.annotations.get(root)?.watcher.annotationsSaved();
         return { content: [{ type: 'text', text: JSON.stringify({ cleared }) }] };
     }
 );
@@ -349,7 +356,7 @@ server.resource(
     new ResourceTemplate('todo-tree://agent-context/{root}', { list: () => ({ resources: [] }) }),
     async (uri) => {
         const { root } = resourceKey(uri.href);
-        const context = await (watchers.get(root)?.watcher.getCachedContext() ??
+        const context = await (watchers['agent-context'].get(root)?.watcher.getCachedContext() ??
             scanner.getAgentContext(root, getConfig(root)));
         return {
             contents: [
@@ -387,8 +394,8 @@ async function main() {
     async function shutdown() {
         if (stopping) return;
         stopping = true;
-        const active = Array.from(watchers.values());
-        watchers.clear();
+        const active = Object.values(watchers).flatMap((group) => Array.from(group.values()));
+        for (const group of Object.values(watchers)) group.clear();
         scanner.kill();
         reviewMarks.close();
         await Promise.allSettled(active.map((s) => s.watcher.stop()));

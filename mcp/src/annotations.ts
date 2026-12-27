@@ -18,6 +18,17 @@ function annotationPath(root: string): string {
     return file;
 }
 
+// Compare metadata only. A missing or unsafe store can later be recreated.
+export function annotationVersion(root: string) {
+    try {
+        const stat = fs.lstatSync(annotationPath(root), { bigint: true, throwIfNoEntry: false });
+        if (stat?.isFile()) return [stat.dev, stat.ino, stat.mtimeNs, stat.ctimeNs, stat.size].join('/');
+    } catch {
+        // A directory replacement or a transient access error must not stop the subscription.
+    }
+    return undefined;
+}
+
 export function loadAnnotations(root: string): AnnotationStore {
     const filePath = annotationPath(root);
     if (!fs.existsSync(filePath)) return { version: 1, annotations: [] };

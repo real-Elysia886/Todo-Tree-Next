@@ -2,7 +2,7 @@ import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import * as path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { digest, type Anchor } from './markLocation.js';
+import { digest, gitEntry, type Anchor } from './markLocation.js';
 
 export const kinds = ['uncertain', 'critical', 'unverified', 'workaround', 'assumption', 'user'] as const;
 export const statuses = ['open', 'accepted', 'review', 'resolved', 'dismissed'] as const;
@@ -27,15 +27,8 @@ export function projectIdentity(root: string) {
         return [s.dev, s.ino, s.birthtimeNs].join('/');
     };
     const key = process.platform === 'win32' ? root.toLowerCase() : root;
-    let dir = root;
-    for (;;) {
-        const git = path.join(dir, '.git');
-        const info = lstatSync(git, { throwIfNoEntry: false });
-        if (info?.isSymbolicLink()) throw new Error('Expected an unlinked Git directory or worktree file.');
-        if (info) return digest(JSON.stringify([key, identity(root), identity(git)]));
-        if (dir === path.dirname(dir)) return digest(JSON.stringify([key, identity(root), 'folder']));
-        dir = path.dirname(dir);
-    }
+    const git = gitEntry(root);
+    return digest(JSON.stringify([key, identity(root), git ? identity(git) : 'folder']));
 }
 
 export function dataFile(root: string, source?: string) {

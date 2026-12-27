@@ -2,6 +2,7 @@ import * as chokidar from 'chokidar';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
+import { annotationVersion } from './annotations.js';
 import { loadConfig } from './config.js';
 import * as scanner from './scanner.js';
 import type { AgentContext } from './types.js';
@@ -10,10 +11,12 @@ export type ResourceKind = 'agent-context' | 'annotations';
 
 export class FileWatcher {
     private watcher?: ReturnType<typeof chokidar.watch>;
-    private pending = new Map<ResourceKind, ReturnType<typeof setTimeout>>();
+    private pending?: ReturnType<typeof setTimeout>;
     private context?: Promise<AgentContext>;
     private ready?: Promise<void>;
     private midnight?: ReturnType<typeof setTimeout>;
+    private annotations?: ReturnType<typeof setInterval>;
+    private version?: string;
     private stopped = false;
 
     private rollover() {
@@ -33,11 +36,26 @@ export class FileWatcher {
     constructor(
         private root: string,
         private notify: (kind: ResourceKind) => void,
-        private debounceMs = 300
+        private readonly kind: ResourceKind = 'agent-context'
     ) {}
 
     start(): Promise<void> {
         if (this.ready) return this.ready;
+        if (this.kind === 'annotations') {
+            // A newly created directory can miss its first child or keep watching an old inode
+            // after an atomic replacement. Sample just this file, even when initially absent.
+            this.version = annotationVersion(this.root);
+            this.annotations = setInterval(() => {
+                const version = annotationVersion(this.root);
+                if (this.version !== version) {
+                    this.version = version;
+                    this.queueUpdate();
+                }
+            }, 400);
+            this.annotations.unref();
+            this.ready = Promise.resolve();
+            return this.ready;
+        }
         const relative = (file: string) => path.relative(this.root, file).split(path.sep);
         const targets = [this.root];
         try {
@@ -89,28 +107,21 @@ export class FileWatcher {
                 reject(error);
             });
         });
-        watcher.on('all', (event, file) => {
-            const name = relative(file).join('/');
-            // A new directory can already contain its first file before the OS
-            // starts watching its children. Also handle whole-directory removal.
-            if (name === '.todo-tree' && (event === 'addDir' || event === 'unlinkDir')) this.changed('annotations');
-            this.changed(name === '.todo-tree/annotations.json' ? 'annotations' : 'agent-context');
-        });
+        watcher.on('all', () => this.queueUpdate());
         return this.ready;
     }
 
     // Coalesce successful MCP writes with any corresponding filesystem events.
-    changed(kind: ResourceKind) {
+    annotationsSaved() {
+        this.version = annotationVersion(this.root);
+        this.queueUpdate();
+    }
+
+    private queueUpdate() {
         if (this.stopped) return;
-        if (kind === 'agent-context') this.context = undefined;
-        clearTimeout(this.pending.get(kind));
-        this.pending.set(
-            kind,
-            setTimeout(() => {
-                this.pending.delete(kind);
-                this.notify(kind);
-            }, this.debounceMs)
-        );
+        this.context = undefined;
+        clearTimeout(this.pending);
+        this.pending = setTimeout(() => this.notify(this.kind), 300);
     }
 
     getCachedContext(): Promise<AgentContext> {
@@ -130,8 +141,8 @@ export class FileWatcher {
         if (this.stopped) return;
         this.stopped = true;
         clearTimeout(this.midnight);
-        for (const timer of this.pending.values()) clearTimeout(timer);
-        this.pending.clear();
+        clearInterval(this.annotations);
+        clearTimeout(this.pending);
         this.context = undefined;
         await this.watcher?.close();
     }

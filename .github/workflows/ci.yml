@@ -108,6 +108,15 @@ jobs:
       - name: Verify packaged Linux host and all twelve P1 regressions
         if: runner.os == 'Linux'
         run: |
+          # Use the @vscode/test-electron launch flags only for the disposable
+          # Linux fixture. The downloaded archive has no installed SUID helper.
+          export TEST_CODE_BINARY="$VSCODE_EXECUTABLE"
+          export VSCODE_EXECUTABLE="$RUNNER_TEMP/test-code"
+          cat > "$VSCODE_EXECUTABLE" <<'SH'
+          #!/bin/sh
+          exec "$TEST_CODE_BINARY" --no-sandbox --disable-gpu-sandbox "$@"
+          SH
+          chmod u+x "$VSCODE_EXECUTABLE"
           xvfb-run -a npm run test:vsix
           xvfb-run -a npm run test:p1
 

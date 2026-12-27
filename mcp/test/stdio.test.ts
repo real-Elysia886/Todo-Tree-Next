@@ -133,9 +133,9 @@ describe('Compiled stdio server and CI command', () => {
             const direct = await invoke('get_agent_context', {});
             expect((await resource()).items).toEqual(direct.items);
             expect(direct.items.some((i: { assignee: string }) => i.assignee === 'alice')).toBe(true);
-            await client.unsubscribeResource({ uri });
             const annotations = 'todo-tree://annotations/' + encodeURIComponent(root);
             await client.subscribeResource({ uri: annotations });
+            await client.unsubscribeResource({ uri });
             await invoke('annotate_finding', {
                 annotations: [{ file: 'feature test.ts', line: 1, message: 'Review due date' }],
             });
@@ -158,6 +158,18 @@ describe('Compiled stdio server and CI command', () => {
             renameSync(stored + '.replacement', stored);
             await expect.poll(() => updates.includes(annotations), { timeout: 5000 }).toBe(true);
             expect((await client.readResource({ uri: annotations })).contents[0].text).toContain('Externally replaced');
+            updates.length = 0;
+            rmSync(path.dirname(stored), { recursive: true });
+            await expect.poll(() => updates.includes(annotations), { timeout: 5000 }).toBe(true);
+            expect(
+                JSON.parse((await client.readResource({ uri: annotations })).contents[0].text as string).annotations
+            ).toEqual([]);
+            updates.length = 0;
+            mkdirSync(path.dirname(stored));
+            writeFileSync(stored, bytes);
+            await expect.poll(() => updates.includes(annotations), { timeout: 5000 }).toBe(true);
+            expect((await client.readResource({ uri: annotations })).contents[0].text).toContain('Review due date');
+            expect(updates).not.toContain(uri);
             updates.length = 0;
             expect(await invoke('clear_annotations')).toEqual({ cleared: 1 });
             await expect.poll(() => updates.includes(annotations), { timeout: 5000 }).toBe(true);
