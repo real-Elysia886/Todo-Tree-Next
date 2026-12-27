@@ -85,8 +85,13 @@ export function scanFile(root: string, filename: string, config: ScannerConfig):
     );
 }
 
-export function getAgentContext(root: string, config: ScannerConfig): Promise<AgentContext> {
-    return runScannerWithConfig<AgentContext>(config, 'agent-context', ['--root', root]);
+export function getAgentContext(root: string, config: ScannerConfig, version: 1 | 2 = 2): Promise<AgentContext> {
+    return runScannerWithConfig<AgentContext>(config, 'agent-context', [
+        '--root',
+        root,
+        '--schema-version',
+        String(version),
+    ]);
 }
 
 export function kill(): number {

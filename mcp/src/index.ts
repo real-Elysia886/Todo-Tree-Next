@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { reviewSnapshot } from './reviewSnapshot.js';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { SubscribeRequestSchema, UnsubscribeRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -11,7 +12,7 @@ import * as scanner from './scanner.js';
 import { createMatcher } from './filterQuery.js';
 import { loadAnnotations, addAnnotations, clearAnnotations } from './annotations.js';
 import { evaluate } from '../../core/policy.js';
-import { stagedReport, generateReport, formatMarkdown, formatJson, getDefaultBaseBranch } from './debtReport.js';
+import { formatMarkdown, formatJson, getDefaultBaseBranch } from './debtReport.js';
 import { createBranchTodoRisk, getChangedFilesSinceBase } from './branchRisk.js';
 import { FileWatcher } from './watcher.js';
 import { instructions, registerMarks } from './marks/protocol.js';
@@ -19,7 +20,7 @@ import { instructions, registerMarks } from './marks/protocol.js';
 const server = new McpServer(
     {
         name: 'todo-tree-mcp',
-        version: '0.3.0',
+        version: '0.3.1',
     },
     { capabilities: { resources: { subscribe: true } }, instructions }
 );
@@ -113,7 +114,7 @@ server.tool(
         ...pageOptions,
         root: z.string().optional().describe('Absolute path to workspace root. Defaults to the server workspace.'),
         tags: z
-            .array(z.string().min(1))
+            .array(z.string().trim().min(1))
             .nonempty()
             .optional()
             .describe('Tags to scan for. Defaults to [TODO, FIXME, BUG, HACK, XXX, [ ], [x]].'),
@@ -143,7 +144,7 @@ server.tool(
     {
         root: z.string().optional().describe('Workspace root path.'),
         file: z.string().describe('Absolute or relative path to the file.'),
-        tags: z.array(z.string().min(1)).nonempty().optional(),
+        tags: z.array(z.string().trim().min(1)).nonempty().optional(),
         caseSensitive: z.boolean().optional(),
     },
     async (params) => {
@@ -161,11 +162,12 @@ server.tool(
 // Tool: get_agent_context
 server.tool(
     'get_agent_context',
-    'Get ranked TODO context for AI agents. Returns TODOs sorted by urgency with git status, age analysis, priority, and recommended actions. Use this for code review, task planning, or technical debt analysis.',
+    'Get ranked TODO context with git status, age, priority and recommended actions. Defaults to schema 2. Select schema 1 for older clients.',
     {
+        schemaVersion: z.union([z.literal(1), z.literal(2)]).optional(),
         ...pageOptions,
         root: z.string().optional().describe('Workspace root. Defaults to the server workspace.'),
-        tags: z.array(z.string().min(1)).nonempty().optional(),
+        tags: z.array(z.string().trim().min(1)).nonempty().optional(),
         excludeGlobs: z.array(z.string()).optional(),
     },
     async (params) => {
@@ -174,7 +176,7 @@ server.tool(
         if (params.tags) config.tags = params.tags;
         if (params.excludeGlobs) config.excludeGlobs = params.excludeGlobs;
 
-        const result = await scanner.getAgentContext(root, config);
+        const result = await scanner.getAgentContext(root, config, params.schemaVersion);
         result.items = page(result.items, params);
         return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
     }
@@ -192,7 +194,7 @@ server.tool(
             .describe(
                 'Filter query. Fields: tag, path, file, text, priority, status, owner, label, due, is. Try is:overdue -owner:alice or is:active label:api.'
             ),
-        tags: z.array(z.string().min(1)).nonempty().optional(),
+        tags: z.array(z.string().trim().min(1)).nonempty().optional(),
         caseSensitive: z.boolean().optional(),
     },
     async (params) => {
@@ -206,10 +208,10 @@ server.tool(
         const matcher = createMatcher(params.query, caseSensitive);
         const filtered = matches.filter((m) =>
             matcher({
-                fsPath: m.fsPath,
+                fsPath: path.relative(root, m.fsPath).split(path.sep).join('/'),
                 actualTag: m.scanner.tag,
                 ...m.scanner,
-                label: m.match,
+                label: m.scanner.task ?? m.match.slice(m.column - 1).trim(),
             })
         );
         return { content: [{ type: 'text', text: JSON.stringify(page(filtered, params), null, 2) }] };
@@ -250,7 +252,12 @@ server.tool(
     'Clear all agent annotations, optionally filtered by source.',
     {
         root: z.string().optional().describe('Workspace root.'),
-        source: z.string().optional().describe('Only clear annotations from this source. Omit to clear all.'),
+        source: z
+            .string()
+            .trim()
+            .min(1)
+            .optional()
+            .describe('Only clear annotations from this source. Omit to clear all.'),
     },
     async (params) => {
         const root = resolveRoot(params.root);
@@ -267,15 +274,13 @@ server.tool(
     {
         root: z.string().optional().describe('Workspace root.'),
         baseBranch: z.string().optional().describe('Base branch to compare against. Auto-detected if omitted.'),
-        tags: z.array(z.string().min(1)).nonempty().optional().describe('Tags to look for in the diff.'),
+        tags: z.array(z.string().trim().min(1)).nonempty().optional().describe('Tags to look for in the diff.'),
         format: z.enum(['json', 'markdown']).optional().describe('Output format. Default json.'),
     },
     async (params) => {
         const root = resolveRoot(params.root);
-        const config = getConfig(root);
-        const tags = params.tags || config.tags;
-        const baseBranch = params.baseBranch || (await getDefaultBaseBranch(root));
-        const report = await generateReport(root, baseBranch, tags, config.caseSensitive);
+        const baseBranch = params.baseBranch ?? (await getDefaultBaseBranch(root));
+        const report = await reviewSnapshot(root, baseBranch, params.tags);
         const content = params.format === 'markdown' ? formatMarkdown(report) : formatJson(report);
         return { content: [{ type: 'text', text: content }] };
     }
@@ -296,11 +301,10 @@ server.tool(
     },
     async ({ root: inputRoot, scope, baseBranch, query, max }) => {
         const root = resolveRoot(inputRoot);
-        const { tags, caseSensitive } = getConfig(root);
-        const report =
-            scope === 'staged'
-                ? await stagedReport(root, tags, caseSensitive)
-                : await generateReport(root, baseBranch ?? (await getDefaultBaseBranch(root)), tags, caseSensitive);
+        const report = await reviewSnapshot(
+            root,
+            scope === 'staged' ? undefined : (baseBranch ?? (await getDefaultBaseBranch(root)))
+        );
         return { content: [{ type: 'text', text: JSON.stringify(evaluate(report, query, max), null, 2) }] };
     }
 );
@@ -312,7 +316,11 @@ server.tool(
     {
         root: z.string().optional().describe('Workspace root.'),
         baseBranch: z.string().optional().describe('Base branch to compare against. Auto-detected if omitted.'),
-        tags: z.array(z.string().min(1)).nonempty().optional().describe('Tags to include in branch diff analysis.'),
+        tags: z
+            .array(z.string().trim().min(1))
+            .nonempty()
+            .optional()
+            .describe('Tags to include in branch diff analysis.'),
         excludeGlobs: z.array(z.string()).optional().describe('Additional scanner exclude globs.'),
         markdownOnly: z.boolean().optional().describe('Return only the Markdown checklist. Default false.'),
     },
@@ -322,9 +330,9 @@ server.tool(
         if (params.tags) config.tags = params.tags;
         if (params.excludeGlobs) config.excludeGlobs = params.excludeGlobs;
 
-        const baseBranch = params.baseBranch || (await getDefaultBaseBranch(root));
+        const baseBranch = params.baseBranch ?? (await getDefaultBaseBranch(root));
         const [debtReport, agentContext, changedFiles] = await Promise.all([
-            generateReport(root, baseBranch, config.tags, config.caseSensitive),
+            reviewSnapshot(root, baseBranch, params.tags),
             scanner.getAgentContext(root, config),
             getChangedFilesSinceBase(root, baseBranch),
         ]);
@@ -374,7 +382,10 @@ server.resource(
 );
 
 async function main() {
+    let stopping = false;
     async function shutdown() {
+        if (stopping) return;
+        stopping = true;
         const active = Array.from(watchers.values());
         watchers.clear();
         scanner.kill();
@@ -382,10 +393,18 @@ async function main() {
         await Promise.allSettled(active.map((s) => s.watcher.stop()));
     }
 
-    process.once('SIGINT', () => void server.close());
-    process.once('SIGTERM', () => void server.close());
+    let closing = false;
+    const close = () => {
+        if (closing) return;
+        closing = true;
+        void server.close().finally(shutdown);
+    };
+    process.on('SIGINT', close);
+    process.on('SIGTERM', close);
     server.server.onclose = () => void shutdown();
     const transport = new StdioServerTransport();
+    process.stdin.once('end', close);
+    process.stdin.once('close', close);
     await server.connect(transport);
 }
 

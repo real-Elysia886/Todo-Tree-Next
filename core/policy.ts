@@ -1,4 +1,4 @@
-import { createMatcher, isDone, todayUtc } from './tasks.js';
+import { validatePolicy, createMatcher, isDone, todayUtc } from './tasks.js';
 import { DebtReport, markdownText, debtMetadata } from './diff.js';
 
 export const defaultRule = 'is:urgent is:overdue';
@@ -6,9 +6,10 @@ export const defaultRule = 'is:urgent is:overdue';
 /** Evaluate additions only. Never offset newly introduced risks with removed tasks. */
 export function evaluate(report: DebtReport, query = defaultRule, max = 0, today = todayUtc()) {
     if (!Number.isSafeInteger(max) || max < 0) throw new Error('Expected a non-negative integer for max');
+    validatePolicy(query);
     const check = createMatcher(query, false, today);
     const findings = report.added.filter((item) => {
-        const task = { ...debtMetadata(item), tag: item.tag, label: item.text, fsPath: item.file };
+        const task = { ...debtMetadata(item), tag: item.tag, label: item.task ?? item.text, fsPath: item.file };
         return !isDone(task) && check(task);
     });
     return {
@@ -44,7 +45,9 @@ export function checklist(review: Review): string {
         '',
     ];
     for (const item of review.findings)
-        lines.push('- [ ] **' + markdownText(item.file) + ':' + item.line + '** — ' + markdownText(item.text));
+        lines.push(
+            '- [ ] **' + markdownText(item.file) + ':' + item.line + '** — ' + markdownText(item.task ?? item.text)
+        );
     if (!review.findings.length) lines.push('No matching additions.');
     return lines.join('\n') + '\n';
 }
@@ -54,12 +57,12 @@ export function sarif(review: Review) {
     const results = review.findings.map((item) => ({
         ruleId: id,
         level: review.policy.passed ? 'note' : 'warning',
-        message: { text: item.text },
+        message: { text: item.task ?? item.text },
         locations: [
             {
                 physicalLocation: {
                     artifactLocation: { uri: item.file.split('/').map(encodeURIComponent).join('/') },
-                    region: { startLine: item.line },
+                    region: { startLine: item.line, startColumn: item.column, endColumn: item.endColumn },
                 },
             },
         ],

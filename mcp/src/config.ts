@@ -75,13 +75,17 @@ const configFileSchema = z
     })
     .partial();
 
-function loadConfigFile(root: string): Partial<ScannerConfig> {
+function loadConfigFile(root: string, snapshot?: string | null): Partial<ScannerConfig> {
     const candidates: Array<{ path: string; required: boolean }> = [
         { path: path.join(root, '.todo-tree', 'config.json'), required: false },
         { path: path.join(os.homedir(), '.config', 'todo-tree', 'config.json'), required: false },
     ];
 
     const envConfig = process.env.TODO_TREE_CONFIG;
+    if (snapshot !== undefined) {
+        candidates.shift();
+        if (!envConfig && snapshot !== null) return configFileSchema.parse(JSON.parse(snapshot.replace(/^\uFEFF/, '')));
+    }
     if (envConfig) {
         candidates.unshift({ path: envConfig, required: true });
     }
@@ -108,7 +112,8 @@ function loadConfigFile(root: string): Partial<ScannerConfig> {
 
 function parseEnvTags(): string[] | undefined {
     const raw = process.env.TODO_TREE_TAGS;
-    if (!raw) return undefined;
+    if (raw === undefined) return undefined;
+    if (!raw.split(',').some((v) => v.trim())) throw new Error('TODO_TREE_TAGS requires at least one tag.');
     return raw
         .split(',')
         .map((t) => t.trim())
@@ -124,8 +129,8 @@ function parseEnvGlobs(): string[] | undefined {
         .filter(Boolean);
 }
 
-export function loadConfig(root: string): ScannerConfig {
-    const fileConfig = loadConfigFile(root);
+export function loadConfig(root: string, snapshot?: string | null): ScannerConfig {
+    const fileConfig = loadConfigFile(root, snapshot);
 
     const config: ScannerConfig = {
         tags: parseEnvTags() || fileConfig.tags || DEFAULT_CONFIG.tags,
@@ -135,7 +140,7 @@ export function loadConfig(root: string): ScannerConfig {
         includeGlobs: fileConfig.includeGlobs || DEFAULT_CONFIG.includeGlobs,
         includeHiddenFiles: fileConfig.includeHiddenFiles ?? DEFAULT_CONFIG.includeHiddenFiles,
         maxFileSize: fileConfig.maxFileSize || DEFAULT_CONFIG.maxFileSize,
-        scannerPath: findScannerPath(),
+        scannerPath: snapshot === undefined ? findScannerPath() : '',
     };
 
     return config;

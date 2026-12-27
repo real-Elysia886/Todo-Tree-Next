@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
 import { resolve } from 'node:path';
-import { generateReport, stagedReport } from '../../core/review.js';
+import { reviewSnapshot } from './reviewSnapshot.js';
 import { checklist, evaluate, sarif } from '../../core/policy.js';
-import { loadConfig } from './config.js';
 
 async function main() {
     const { values } = parseArgs({
@@ -29,10 +28,7 @@ async function main() {
     if (!['json', 'markdown', 'sarif'].includes(format)) throw new Error('Unknown format: ' + format);
     if (!/^\d+$/.test(values.max ?? '0')) throw new Error('Expected a non-negative integer for --max');
     const root = resolve(values.root ?? '.');
-    const { tags, caseSensitive } = loadConfig(root);
-    const report = values.base
-        ? await generateReport(root, values.base, tags, caseSensitive)
-        : await stagedReport(root, tags, caseSensitive);
+    const report = await reviewSnapshot(root, values.base);
     const review = evaluate(report, values.query, Number(values.max ?? 0));
     process.stdout.write(
         format === 'markdown'

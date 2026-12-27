@@ -20,7 +20,21 @@ export function tagRegex(tags: readonly string[]): string {
 }
 
 export function expandTags(regex: string, tags: readonly string[]): string {
-    return regex.split('($TAGS)').join(tagRegex(tags));
+    const expanded = regex.split('($TAGS)').join(tagRegex(tags));
+    // A configured TODO inside an unchecked list still counts if checkbox tags are disabled.
+    if (regex !== defaultRegex || tags.includes('[ ]')) return expanded;
+    const explicit = tags.filter((t) => t.toLowerCase() !== '[x]');
+    return explicit.length
+        ? '(?:' + expanded + ')|(?:^[ \\t]*(?:[-*+]|\\d+[.)])[ \\t]+\\[ \\][ \\t]+' + tagRegex(explicit) + ')'
+        : expanded;
+}
+
+/** Code after a block comment and adjacent tasks are not part of its metadata. */
+export function taskText(text: string, start = 0, end = text.length) {
+    const task = text.slice(start, end).trim();
+    const closer = task.startsWith('/*') ? '*/' : task.startsWith('<!--') ? '-->' : undefined;
+    const stop = closer ? task.indexOf(closer) : -1;
+    return closer && stop >= 0 ? task.slice(0, stop + closer.length) : task;
 }
 
 export function nativeMarkdown(tags: readonly string[]) {

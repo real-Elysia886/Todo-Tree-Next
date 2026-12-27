@@ -48,7 +48,19 @@ fn run() -> Result<()> {
             scan_file(Path::new(&root), Path::new(&file), &config)?
         }
         "agent-context" => {
-            let context = agent_context(Path::new(&root), &config)?;
+            let mut context = agent_context(Path::new(&root), &config)?;
+            match optional_arg(&args, "--schema-version").as_deref() {
+                Some("1") => {
+                    context.schema_version = 1;
+                    for item in &mut context.items {
+                        if item.recommended_action == "completed" {
+                            item.recommended_action = "schedule-maintenance".to_string();
+                        }
+                    }
+                }
+                Some("2") | None => (),
+                _ => bail!("Unsupported schema version"),
+            }
             println!("{}", serde_json::to_string(&context)?);
             return Ok(());
         }
@@ -143,17 +155,19 @@ fn build_agent_context(root: &Path, tasks: Vec<&TodoItem>) -> AgentContext {
     let mut source_lines: Vec<String> = Vec::new();
     let now = now_secs();
     let today = (now / 86_400) as i64;
-    let git_status = collect_git_status(root);
+    let mut sources = HashMap::new();
+    let git_status = collect_git_status(root, &mut sources);
     let ages = git_status
         .as_ref()
-        .map(|statuses| {
+        .map(|_| {
             history::file_ages(
                 root,
                 tasks
                     .iter()
                     .map(|task| relative_path(root, Path::new(&task.file)))
-                    .filter(|name| {
-                        !matches!(statuses.get(name).map(String::as_str), Some("untracked"))
+                    .filter_map(|name| match sources.get(&name) {
+                        Some(path) => path.clone(),
+                        None => Some(name),
                     }),
                 now,
             )
@@ -167,7 +181,12 @@ fn build_agent_context(root: &Path, tasks: Vec<&TodoItem>) -> AgentContext {
                 .as_ref()
                 .and_then(|status| status.get(&relative_path))
                 .cloned();
-            let age_days = ages.get(&relative_path).copied();
+            let age_days = match sources.get(&relative_path) {
+                Some(Some(path)) => ages.get(path),
+                Some(None) => None,
+                None => ages.get(&relative_path),
+            }
+            .copied();
             if last_file != item.file {
                 source_lines = fs::read_to_string(&item.file)
                     .map(|text| text.lines().map(String::from).collect())
@@ -186,7 +205,10 @@ fn build_agent_context(root: &Path, tasks: Vec<&TodoItem>) -> AgentContext {
             (
                 score,
                 AgentTodoItem {
-                    id: format!("{}:{}:{}", relative_path, item.line, item.tag),
+                    id: format!(
+                        "{}:{}:{}:{}",
+                        relative_path, item.line, item.column, item.tag
+                    ),
                     file: item.file.clone(),
                     relative_path,
                     line: item.line,
@@ -251,7 +273,7 @@ fn build_agent_context(root: &Path, tasks: Vec<&TodoItem>) -> AgentContext {
     };
 
     AgentContext {
-        schema_version: 1,
+        schema_version: 2,
         workspace: root_path,
         generated_at: now,
         summary,
@@ -308,7 +330,10 @@ fn relative_path(root: &Path, file: &Path) -> String {
         .replace('\\', "/")
 }
 
-fn collect_git_status(root: &Path) -> Option<HashMap<String, String>> {
+fn collect_git_status(
+    root: &Path,
+    sources: &mut HashMap<String, Option<String>>,
+) -> Option<HashMap<String, String>> {
     let mut map = HashMap::new();
     let prefix = Command::new("git")
         .current_dir(root)
@@ -351,6 +376,19 @@ fn collect_git_status(root: &Path) -> Option<HashMap<String, String>> {
 
         let status = &record[0..2];
         let rel = record[3..].to_string();
+        if let Some(key) = rel.strip_prefix(prefix) {
+            if status.starts_with('R') {
+                sources.insert(
+                    key.to_owned(),
+                    records
+                        .get(index + 1)
+                        .and_then(|old| old.strip_prefix(prefix))
+                        .map(str::to_owned),
+                );
+            } else if status.starts_with(['A', 'C', '?']) {
+                sources.insert(key.to_owned(), None);
+            }
+        }
         if (status.starts_with('R') || status.starts_with('C')) && index + 1 < records.len() {
             index += 1;
             // The second NUL-delimited name is the old path.

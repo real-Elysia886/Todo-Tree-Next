@@ -30,6 +30,7 @@ export interface ScannerMatch {
     column: number;
     match: string;
     scanner: {
+        task?: string;
         tag: string;
         severity: string;
         priority: TodoPriority;
@@ -95,6 +96,7 @@ export function toMatch(item: TodoItem): ScannerMatch {
         match: item.text,
         scanner: {
             tag: item.tag,
+            task: item.context,
             severity: item.severity,
             priority: item.priority,
             assignee: item.assignee,

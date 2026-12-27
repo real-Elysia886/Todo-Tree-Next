@@ -74,13 +74,15 @@ This example uses the raw Rust configuration shape. On Windows the executable en
 
 ## Agent Context Schema
 
-The canonical machine-readable schema is versioned at
-[`docs/schemas/agent-context.schema.json`](schemas/agent-context.schema.json). Contract tests run the Rust scanner
-against this schema so VS Code commands, MCP tools, and CLI output keep the same camelCase protocol.
+The [default schema 2](schemas/agent-context.schema.json) includes `completed` for checked tasks. A checked task contributes to the total and is excluded from urgent, overdue and unassigned counts. The native scanner, the MCP resource and the VS Code command publish this schema. IDs now include the UTF-16 column to distinguish adjacent tasks. Treat them as opaque snapshot identifiers.
+
+For clients consuming the [original schema 1](schemas/agent-context-v1.schema.json), use `get_agent_context` with `{"schemaVersion":1}` or append `--schema-version 1` to the scanner command. This maps completed items to the legacy `schedule-maintenance` enum. Check the `[x]` tag before scheduling work. Both versions are tested against the same source fixture.
+
+`text` is the full line and `context` is the individual task. This scan may include nearby source. Mark preview settings apply only to mark details. Queries use the task body and slash-separated workspace-relative paths.
 
 ```json
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "workspace": "E:/project",
   "generatedAt": 1779539579,
   "summary": {
@@ -92,7 +94,7 @@ against this schema so VS Code commands, MCP tools, and CLI output keep the same
   },
   "items": [
     {
-      "id": "src/auth.ts:42:TODO",
+      "id": "src/auth.ts:42:5:TODO",
       "file": "E:/project/src/auth.ts",
       "relativePath": "src/auth.ts",
       "line": 42,
@@ -122,7 +124,7 @@ against this schema so VS Code commands, MCP tools, and CLI output keep the same
 - Priority contributes 100, 75, 45, 20 or 5 points from P0 through unprioritized. Overdue adds 40, another recorded due date adds 10. A completed checkbox scores -1.
 - A local Git status adds 25. The legacy summary key `changedInCurrentBranch` counts items with a local Git status, including untracked files. Use the branch report for committed changes.
 - Missing ownership adds 10.
-- Every 14 days of file age adds one point up to 30. This is based on file history. Unknown history contributes zero. In a multi-root editor, per-root ranks are interleaved and renumbered.
+- Every 14 days of file age adds one point up to 30. This is based on file history. A staged rename follows its previous path. Newly added paths do not inherit older ages. Unavailable history, including a shallow boundary or the Git history timeout, contributes zero. In a multi-root editor, per-root ranks are interleaved and renumbered.
 
 `recommendedAction` currently uses these values:
 

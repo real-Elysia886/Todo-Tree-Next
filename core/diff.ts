@@ -1,9 +1,12 @@
-import { markdownCheckbox, tagRegex } from './pattern.js';
+import { markdownCheckbox, tagRegex, taskText } from './pattern.js';
 import { metadataOf } from './tasks.js';
 
 export interface DebtItem {
     file: string;
     line: number;
+    column?: number;
+    endColumn?: number;
+    task?: string;
     tag: string;
     text: string;
     status: 'added' | 'removed';
@@ -13,11 +16,12 @@ export interface DebtItem {
 // comment, without treating a variable called TODO as an addition.
 function taskPattern(tags: string[], caseSensitive: boolean) {
     const prefix = String.raw`(?:^(?:(?:[-*+]+|\d+[.)])\s+)?|//|#|<!--|;|/\*|--|^\*)[ \t]*`;
-    return new RegExp(prefix + tagRegex(tags) + '(?=$|[^A-Za-z0-9_])', caseSensitive ? '' : 'i');
+    return new RegExp(prefix + tagRegex(tags) + '(?=$|[^A-Za-z0-9_])', caseSensitive ? 'g' : 'gi');
 }
 
 /** Retain the source for reports, but read priority and owner from the comment only. */
 export function debtMetadata(item: DebtItem) {
+    if (item.task) return metadataOf(item.task);
     const match = item.tag && taskPattern([item.tag], false).exec(item.text);
     return metadataOf(match ? item.text.slice(match.index + match[0].length - match[1].length) : item.text);
 }
@@ -89,32 +93,42 @@ export function diffReader(tags: string[], caseSensitive: boolean) {
         if (line[0] !== '+' && line[0] !== '-') return;
         const added = line[0] === '+';
         const number = added ? newLine++ : oldLine++;
-        const text = line.slice(1).trim();
-        const checkbox = markdownCheckbox.exec(text);
-        if (checkbox) {
-            const checkedTag = names.find((n) => n.toLowerCase() === checkbox[1].toLowerCase());
-            if (!checkedTag) return;
+        const raw = line.slice(1).replace(/\r$/, ''),
+            text = raw.trim();
+        const add = (tag: string, start: number, end = raw.length) => {
+            const task = taskText(raw, start, end);
             items.push({
                 file: added ? to || from : from || to,
                 line: number,
-                tag: checkedTag,
+                tag,
                 text,
+                task,
+                column: start + 1,
+                endColumn: start + raw.slice(start, end).search(/\S/) + task.length + 1,
                 status: added ? 'added' : 'removed',
             });
+        };
+        const checkbox = markdownCheckbox.exec(raw);
+        const canonical = (s: string) => names.find((n) => n.toLowerCase() === s.toLowerCase()) ?? s;
+        if (checkbox) {
+            const checkedTag = names.find((n) => n.toLowerCase() === checkbox[1].toLowerCase());
+            if (checkedTag) return add(checkedTag, 0);
+            if (checkbox[1].toLowerCase() === '[x]') return;
+            const description = raw.slice(checkbox[0].length).trimStart();
+            const hit = tagPattern.exec(description);
+            tagPattern.lastIndex = 0;
+            if (hit)
+                add(
+                    canonical(hit[1]),
+                    hit.index === 0 && hit[0].startsWith(hit[1]) ? 0 : raw.length - description.length + hit.index
+                );
             return;
         }
-        const match = tagPattern.exec(text);
-        if (!match) return;
-        const tag = caseSensitive
-            ? match[1]
-            : (names.find((n) => n.toLowerCase() === match[1].toLowerCase()) ?? match[1]);
-        items.push({
-            file: added ? to || from : from || to,
-            line: number,
-            tag,
-            text,
-            status: added ? 'added' : 'removed',
-        });
+        const matches = [...raw.trimStart().matchAll(tagPattern)];
+        const indent = raw.length - raw.trimStart().length;
+        matches.forEach((hit, i) =>
+            add(canonical(hit[1]), indent + hit.index, matches[i + 1] ? indent + matches[i + 1].index : raw.length)
+        );
     }
     return { read, items };
 }

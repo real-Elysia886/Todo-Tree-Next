@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import * as child_process from 'node:child_process';
 import { diffReader, DebtReport, markdownText } from './diff.js';
 export * from './diff.js';
@@ -41,13 +42,13 @@ export async function getDefaultBaseBranch(root: string): Promise<string> {
     return 'main';
 }
 
-export async function mergeBase(root: string, baseBranch: string): Promise<string> {
+export async function mergeBase(root: string, baseBranch: string, head = 'HEAD'): Promise<string> {
     if (!baseBranch || baseBranch.startsWith('-') || /[\0\r\n]/.test(baseBranch))
         throw new Error('Invalid Git revision');
     const revision = (
         await execGit(['rev-parse', '--verify', '--end-of-options', baseBranch + '^{commit}'], root)
     ).trim();
-    return (await execGit(['merge-base', revision, 'HEAD'], root)).trim();
+    return (await execGit(['merge-base', revision, head], root)).trim();
 }
 
 export async function getChangedFilesSinceBase(root: string, baseBranch: string): Promise<string[]> {
@@ -110,13 +111,40 @@ function streamDiff(args: string[], cwd: string, read: (line: string) => void): 
     });
 }
 
+/** Detect concurrent git add/reset without writing a tree object or loading a large index into JS. */
+export async function stagedIdentity(root: string) {
+    const hash = createHash('sha256');
+    await streamDiff(
+        [
+            'diff',
+            '--cached',
+            '--no-ext-diff',
+            '--no-textconv',
+            '--no-renames',
+            '--relative',
+            '--raw',
+            '--no-abbrev',
+            '--',
+            '.',
+        ],
+        root,
+        (line) => {
+            if (/^:[0-7]{6} [0-7]{6} [a-f0-9]+ [a-f0-9]+ U\t/.test(line))
+                throw new Error('Resolve unmerged files before review.');
+            hash.update(line).update('\n');
+        }
+    );
+    return hash.digest('hex');
+}
+
 async function report(
     root: string,
     base: string | undefined,
     tags: string[],
-    caseSensitive: boolean
+    caseSensitive: boolean,
+    head = 'HEAD'
 ): Promise<DebtReport> {
-    const args = base === undefined ? ['--cached'] : [await mergeBase(root, base), 'HEAD'];
+    const args = base === undefined ? ['--cached'] : [await mergeBase(root, base, head), head];
     const reader = diffReader(tags, caseSensitive);
     await streamDiff(
         [
@@ -150,8 +178,8 @@ async function report(
     };
 }
 
-export function generateReport(root: string, baseBranch: string, tags: string[], caseSensitive = true) {
-    return report(root, baseBranch, tags, caseSensitive);
+export function generateReport(root: string, baseBranch: string, tags: string[], caseSensitive = true, head = 'HEAD') {
+    return report(root, baseBranch, tags, caseSensitive, head);
 }
 
 export function stagedReport(root: string, tags: string[], caseSensitive = true) {
@@ -187,7 +215,7 @@ export function formatMarkdown(report: DebtReport): string {
                         ':' +
                         item.line +
                         ' — ' +
-                        markdownText(item.text)
+                        markdownText(item.task ?? item.text)
                 );
             lines.push('');
         }

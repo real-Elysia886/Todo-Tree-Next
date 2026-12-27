@@ -82,7 +82,7 @@ function mergeAgentContexts(contexts: AgentContext[]): AgentContext {
         .map((item, index) => ({ ...item, recommendedOrder: index + 1 }));
 
     return {
-        schemaVersion: 1,
+        schemaVersion: contexts[0]?.schemaVersion ?? 2,
         workspace: contexts.map((context) => context.workspace).join(';'),
         generatedAt: Math.floor(Date.now() / 1000),
         summary: {

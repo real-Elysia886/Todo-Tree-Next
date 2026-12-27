@@ -38,44 +38,75 @@ impl TodoMatcher {
 
         for (line_index, line) in content.lines().enumerate() {
             // A leading checkbox determines completion even if its description includes a TODO.
-            let checkbox = if self.native_markdown && line.contains('[') {
+            let checkbox = if line.contains('[') {
                 self.markdown_regex.find(line)
             } else {
                 None
             };
-            let (found, tag) = if let Some(found) = checkbox {
-                let tag = if found.as_str().to_ascii_lowercase().contains("[x]") {
-                    "[x]"
+            let checkbox = if let Some(found) = checkbox {
+                let done = found.as_str().to_lowercase().contains("[x]");
+                if self.native_markdown
+                    || self
+                        .tags
+                        .iter()
+                        .any(|t| t.eq_ignore_ascii_case(if done { "[x]" } else { "[ ]" }))
+                {
+                    Some(found)
+                } else if done {
+                    continue;
                 } else {
-                    "[ ]"
-                };
-                (found, tag.to_owned())
-            } else if let Some(found) = self.regex.find(line).filter(|hit| !hit.is_empty()) {
-                let tag = extract_tag(&self.tags, self.case_sensitive, found.as_str())
-                    .or_else(|| {
-                        extract_tag(&self.tags, self.case_sensitive, &line[found.start()..])
-                    })
-                    .unwrap_or_default();
-                (found, tag)
+                    None
+                }
             } else {
-                continue;
+                None
             };
-
-            let task = &line[found.start()..];
-            let meta = extract_metadata(task);
-            items.push(TodoItem {
-                file: file.clone(),
-                line: line_index + 1,
-                column: line[..found.start()].encode_utf16().count() + 1,
-                tag,
-                text: line.to_owned(),
-                context: line.trim().to_owned(),
-                severity: "normal".to_owned(),
-                priority: extract_priority(task),
-                assignee: meta.assignee,
-                due_date: meta.due_date,
-                labels: meta.labels,
-            });
+            let mut hits = self.regex.find_iter(line).filter(|m| !m.is_empty());
+            let mut first = checkbox.or_else(|| hits.next());
+            while let Some(found) = first {
+                first = if checkbox.is_some() {
+                    None
+                } else {
+                    hits.next()
+                };
+                let task = &line[found.start()..first.map_or(line.len(), |next| next.start())];
+                let tag = if checkbox.is_some() {
+                    if found.as_str().to_ascii_lowercase().contains("[x]") {
+                        "[x]".into()
+                    } else {
+                        "[ ]".into()
+                    }
+                } else if let Some(t) = extract_tag(&self.tags, self.case_sensitive, found.as_str())
+                    .or_else(|| extract_tag(&self.tags, self.case_sensitive, task))
+                {
+                    t
+                } else {
+                    continue;
+                };
+                let closer = if task.starts_with("/*") {
+                    Some("*/")
+                } else if task.starts_with("<!--") {
+                    Some("-->")
+                } else {
+                    None
+                };
+                let task = closer
+                    .and_then(|end| task.find(end).map(|i| &task[..i + end.len()]))
+                    .unwrap_or(task);
+                let meta = extract_metadata(task);
+                items.push(TodoItem {
+                    file: file.clone(),
+                    line: line_index + 1,
+                    column: line[..found.start()].encode_utf16().count() + 1,
+                    tag,
+                    text: line.to_owned(),
+                    context: task.trim().to_owned(),
+                    severity: "normal".to_owned(),
+                    priority: extract_priority(task),
+                    assignee: meta.assignee,
+                    due_date: meta.due_date,
+                    labels: meta.labels,
+                });
+            }
         }
 
         items
@@ -96,6 +127,9 @@ fn sorted_tags(tags: &[String]) -> Vec<String> {
 }
 
 fn extract_tag(tags: &[String], case_sensitive: bool, line: &str) -> Option<String> {
+    if line.contains("[X]") && tags.iter().any(|tag| tag.eq_ignore_ascii_case("[x]")) {
+        return Some("[x]".into());
+    }
     if case_sensitive {
         return tags.iter().find(|tag| line.contains(tag.as_str())).cloned();
     }
@@ -147,7 +181,15 @@ fn extract_metadata(line: &str) -> Metadata {
         .filter_map(|w| {
             w.get(..4)
                 .filter(|prefix| prefix.eq_ignore_ascii_case("due:"))
-                .map(|_| w[4..].trim_end_matches(|c: char| !c.is_alphanumeric() && c != '-'))
+                .and_then(|_| {
+                    let date = w.get(4..14)?;
+                    let suffix = w[14..].chars().next();
+                    if suffix.is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-')) {
+                        None
+                    } else {
+                        Some(date)
+                    }
+                })
         })
         .find(|date| crate::parse_date_days(date).is_some())
         .map(String::from);

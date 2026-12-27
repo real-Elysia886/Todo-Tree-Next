@@ -38,7 +38,7 @@ export function parse(text = ''): Query {
     return query;
 }
 
-function tokenize(text: string): string[] {
+function tokenize(text: string, strict = false): string[] {
     const tokens: string[] = [];
     let current = '';
     let quote = '';
@@ -55,6 +55,7 @@ function tokenize(text: string): string[] {
             current += ch;
         }
     }
+    if (quote && strict) throw new Error('Unclosed quotation in review query.');
     if (current) tokens.push(current);
     return tokens;
 }
@@ -96,6 +97,28 @@ export function metadataOf(text: string) {
     );
     const labels = Array.from(text.matchAll(/(?:^|\s)#([\p{L}\p{N}_-]+)/gu), (m) => m[1]);
     return { priority: priorityOf(text), assignee, dueDate: due, labels };
+}
+
+/** A misspelt policy must never be interpreted as a successful check. */
+export function validatePolicy(text: string) {
+    const enums: Record<string, string[]> = {
+        is: ['active', 'done', 'urgent', 'overdue', 'unassigned'],
+        status: ['done', 'open', 'unknown'],
+        priority: ['p0', 'p1', 'p2', 'p3', 'none'],
+        due: ['none', 'today', 'overdue', 'upcoming'],
+    };
+    for (const token of tokenize(text, true)) {
+        const colon = token.indexOf(':');
+        if (colon < 1) continue;
+        const field = token.slice(0, colon).replace(/^-/, '').toLowerCase(),
+            value = token.slice(colon + 1).toLowerCase();
+        if (!fieldNames.has(field)) continue;
+        if (
+            !value ||
+            (Object.hasOwn(enums, field) && !enums[field].includes(value) && !(field === 'due' && validDate(value)))
+        )
+            throw new Error('Invalid review filter: ' + token);
+    }
 }
 
 function compile(query: Query, caseSensitive: boolean, today: string) {
@@ -142,7 +165,11 @@ function compile(query: Query, caseSensitive: boolean, today: string) {
                 case 'tag':
                     return contains(tag);
                 case 'path':
-                    return contains(n.fsPath || '') || contains((n.fsPath || '').replace(/\\/g, '/'));
+                    return values.some((v) =>
+                        norm(n.fsPath ?? '')
+                            .replaceAll('\\', '/')
+                            .includes(v.replaceAll('\\', '/'))
+                    );
                 case 'file':
                     return contains((n.fsPath || '').split(/[\\/]/).pop() || '');
                 case 'text':
