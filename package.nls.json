@@ -1,4 +1,5 @@
 {
+    "todo-tree.command.refreshAgentMarks.title": "Refresh Agent Review Marks",
     "todo-tree.command.openAgentContext.title": "Preview Agent TODO Context",
     "todo-tree.command.scanChangedFilesOnly.title": "Scan Changed Files",
     "todo-tree.command.scanStagedFilesOnly.title": "Scan Staged Files",

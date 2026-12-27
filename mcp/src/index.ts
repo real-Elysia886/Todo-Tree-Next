@@ -14,13 +14,14 @@ import { evaluate } from '../../core/policy.js';
 import { stagedReport, generateReport, formatMarkdown, formatJson, getDefaultBaseBranch } from './debtReport.js';
 import { createBranchTodoRisk, getChangedFilesSinceBase } from './branchRisk.js';
 import { FileWatcher } from './watcher.js';
+import { instructions, registerMarks } from './marks/protocol.js';
 
 const server = new McpServer(
     {
         name: 'todo-tree-mcp',
-        version: '0.2.0',
+        version: '0.3.0',
     },
-    { capabilities: { resources: { subscribe: true } } }
+    { capabilities: { resources: { subscribe: true } }, instructions }
 );
 
 interface Subscription {
@@ -37,6 +38,7 @@ function resourceKey(uri: string) {
 
 // Use the startup directory as the common boundary for tools, writes and subscriptions.
 const workspace = realpathSync(process.argv[2] || process.cwd());
+const reviewMarks = registerMarks(server, workspace);
 function resolveRoot(root?: string): string {
     const resolved = root ? realpathSync(path.resolve(workspace, root)) : workspace;
     const relative = path.relative(workspace, resolved);
@@ -217,7 +219,7 @@ server.tool(
 // Tool: annotate_finding
 server.tool(
     'annotate_finding',
-    'Write annotations (findings, warnings, suggestions) for specific files and lines. Annotations are stored in .todo-tree/annotations.json and can be read from the annotations resource.',
+    'Legacy annotations only with explicit launcher opt-in. Prefer create_mark for review work.',
     {
         root: z.string().optional().describe('Workspace root.'),
         annotations: z
@@ -236,6 +238,7 @@ server.tool(
     },
     async (params) => {
         const root = resolveRoot(params.root);
+        reviewMarks.checkLegacy();
         const stored = addAnnotations(root, params.annotations);
         return { content: [{ type: 'text', text: JSON.stringify({ stored }) }] };
     }
@@ -251,6 +254,7 @@ server.tool(
     },
     async (params) => {
         const root = resolveRoot(params.root);
+        reviewMarks.checkLegacy();
         const cleared = clearAnnotations(root, params.source);
         return { content: [{ type: 'text', text: JSON.stringify({ cleared }) }] };
     }
@@ -374,6 +378,7 @@ async function main() {
         const active = Array.from(watchers.values());
         watchers.clear();
         scanner.kill();
+        reviewMarks.close();
         await Promise.allSettled(active.map((s) => s.watcher.stop()));
     }
 

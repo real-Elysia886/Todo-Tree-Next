@@ -53,6 +53,10 @@ jobs:
       - name: Test MCP server
         run: npm run mcp:test
 
+      - name: Test the local workbench in Chrome
+        if: runner.os == 'Linux'
+        run: npm run test:workbench
+
       - name: Lint
         run: npm run lint:check
 
@@ -71,8 +75,16 @@ jobs:
       - name: Bundle extension
         run: npm run webpack
 
-      - name: Check MCP package
-        run: npm run mcp:pack:check
+      - name: Verify clean install of the Agent CLI, workbench and MCP package
+        run: npm run package:agent
+
+      - name: Upload portable Agent package
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: todo-tree-next-agent
+          path: output/agent/*.tgz
+          if-no-files-found: error
 
       - name: Package and inspect native VSIX
         run: npm run package:vsix

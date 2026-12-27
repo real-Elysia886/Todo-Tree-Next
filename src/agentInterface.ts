@@ -3,6 +3,7 @@ import type { ScannerOptions } from './scannerOptions';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { AgentAnnotation, AgentContext, AgentTodoItem } from './types';
+import { registerMarkDiagnostics } from './markDiagnostics';
 
 interface ScannerClient {
     enabled(context: vscode.ExtensionContext, options: ScannerOptions): boolean;
@@ -26,6 +27,7 @@ export function registerCommands(options: AgentInterfaceOptions): vscode.Disposa
 
     return [
         diagnostics,
+        ...registerMarkDiagnostics(options.outputChannel),
         vscode.commands.registerCommand('todo-tree.getAgentContext', (request?: { root?: string }) => {
             return getAgentContext(options, request);
         }),

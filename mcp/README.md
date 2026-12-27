@@ -1,4 +1,41 @@
-# Todo Tree MCP and Git review CLI
+# Todo Tree MCP, CLI and AI review marks
+
+The MCP server and CLI work without VS Code. They share the staged and branch TODO reviewer with the extension and add local-first AI review marks.
+
+- [AI Agent mark guide](../docs/AGENT_MARKS.md)
+- [中文代码标记指南](../docs/AGENT_MARKS_CN.md)
+
+## Build and run
+
+Node.js 22.17+ and Git are required. Rust is optional for marks and patch review. From the repository root:
+
+~~~sh
+npm ci --prefix mcp
+npm run mcp:build
+node mcp/dist/mcp/src/index.js /absolute/path/to/workspace
+~~~
+
+The server speaks MCP over stdio. Logs and fatal errors go to stderr. It does not write source. The second argument sets the workspace boundary.
+
+## AI mark quick start
+
+~~~sh
+npm run marks:serve
+npm run marks -- demo --lang en
+~~~
+
+The workbench is a private loopback page. It shows pending approval requests, policy, source location, history, evidence and handoff text. The same page can manually create a user mark for a later agent. See the full guide for policy, privacy and version conflicts.
+
+Claude Code can be launched with automatic session attribution:
+
+~~~sh
+node mcp/dist/mcp/src/markCli.js claude -- -p "Review current changes and record relevant findings"
+node mcp/dist/mcp/src/markCli.js claude --resume <session-id> -- -p "Continue the review"
+~~~
+
+Keep the printed workbench URL private. The local database is outside the repository. Source snapshots are disabled by default. An approval queue does not contain a mark until the original request is retried after approval.
+
+## Existing TODO review
 
 Two executable entry points share the same query and Git review modules. The CLI checks a staged patch or a branch without an editor. The stdio server adds source scans, context, risk analysis and annotation resources.
 

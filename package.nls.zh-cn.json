@@ -1,4 +1,5 @@
 {
+    "todo-tree.command.refreshAgentMarks.title": "刷新 Agent 代码标记",
     "todo-tree.command.openAgentContext.title": "预览 Agent 任务上下文",
     "todo-tree.command.scanChangedFilesOnly.title": "扫描变更文件",
     "todo-tree.command.scanStagedFilesOnly.title": "扫描暂存文件",

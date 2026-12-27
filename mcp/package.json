@@ -1,12 +1,13 @@
 {
   "name": "@real-elysia886/todo-tree-mcp",
-  "version": "0.2.0",
-  "description": "MCP server for TODO/FIXME scanning - AI agent interface for todo-tree-next",
+  "version": "0.3.0",
+  "description": "Local-first AI code review marks with MCP, a CLI and a private workbench. Includes Git TODO review and optional Rust scanning.",
   "license": "MIT",
   "type": "module",
   "bin": {
     "todo-tree-mcp": "dist/mcp/src/index.js",
-    "todo-tree-check": "dist/mcp/src/check.js"
+    "todo-tree-check": "dist/mcp/src/check.js",
+    "todo-tree-marks": "dist/mcp/src/markCli.js"
   },
   "main": "./dist/mcp/src/index.js",
   "scripts": {
@@ -26,12 +27,13 @@
   "devDependencies": {
     "@types/node": "^22.0.0",
     "ajv": "^8.20.0",
+    "playwright-core": "^1.66.1",
     "tsx": "^4.0.0",
     "typescript": "^5.7.0",
     "vitest": "^3.0.0"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=22.17.0"
   },
   "files": [
     "dist/mcp/src/*.js",
@@ -39,6 +41,15 @@
     "dist/core/*.js",
     "dist/core/*.d.ts",
     "README.md",
-    "LICENSE"
-  ]
+    "LICENSE",
+    "dist/mcp/src/marks/*.js",
+    "dist/mcp/src/marks/*.d.ts",
+    "workbench/*",
+    "SKILL.md"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/real-Elysia886/Todo-Tree-Next.git",
+    "directory": "mcp"
+  }
 }

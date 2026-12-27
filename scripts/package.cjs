@@ -49,7 +49,8 @@ async function pack(extractTo) {
                             assert((entry.externalFileAttributes >>> 16) & 0o111, 'Missing executable bit');
                     }
                     assert(
-                        !/\.(ts|map)$|^extension\/(bin|node_modules|output|test|todo-tree-master)\//.test(name),
+                        !/\.(ts|map|sqlite|tgz)$|^extension\/(bin|node_modules|output|test|mcp|todo-tree-master)\//.test(name) &&
+                            (!name.endsWith('.txt')||name==='extension/License.txt'),
                         'Unexpected file ' + name
                     );
                     if (extractTo && name.startsWith('extension/') && !name.endsWith('/')) {

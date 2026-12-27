@@ -1,5 +1,14 @@
 # Todo Tree Change Log
 
+## v1.3.0 · AI Agent review marks
+
+- Add local-first virtual code marks through MCP, a standalone CLI and a private loopback workbench. Mark creation never edits source files or stores chat transcripts in the repository.
+- Add six policies with launcher-scoped restrictions, one-time five-minute approvals and a human-only final review state.
+- Record source anchors, code fingerprints, tool names, actor references, verification evidence, assignees and optimistic versions. Re-locate unique moves and surface changed, ambiguous and unavailable locations.
+- Add the Claude Code launcher, disposable bilingual demo, clean npm installation smoke test and browser checks for desktop, narrow, light and dark layouts.
+- Keep VS Code compatible with read-only diagnostics for saved files and hide stale marks while a document is dirty.
+
+
 ## v1.2.0 · Unreleased
 
 - Add a bilingual task dashboard with search, scope switching, saved queries, pagination, keyboard navigation and Markdown export.

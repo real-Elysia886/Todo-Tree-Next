@@ -1,5 +1,9 @@
 # Todo Tree Next
 
+> **v1.3.0 · AI Agent review marks**
+> Use the [MCP, CLI and private workbench](docs/AGENT_MARKS.md) without VS Code to record, trace, verify and hand off virtual code marks. The extension keeps compatibility and shows read-only diagnostics.
+
+
 [简体中文](README_CN.md) · [Architecture](docs/REWRITE.md) · [Benchmarks](docs/BENCHMARK.md) · [MCP & CLI](mcp/README.md)
 
 Find code tasks by owner, priority and deadline in VS Code. Review what you actually staged before a commit. Reuse the same query in your editor, on a pull request and from an MCP client.
@@ -7,6 +11,9 @@ Find code tasks by owner, priority and deadline in VS Code. Review what you actu
 ![Light theme with sample tasks, query controls, staged review and Git history](resources/inbox-en.png)
 
 ## Try it in VS Code
+
+For an Agent-first workflow, start with "npm run marks:serve". Choose off, manual, uncertain, core, strict or custom in the local workbench. The default is manual, so an Agent cannot save a mark without an explicit approval. Source files and chat transcripts stay out of the repository.
+
 
 Open the latest successful `main` build in [GitHub Actions](https://github.com/real-Elysia886/Todo-Tree-Next/actions/workflows/ci.yml). Under Artifacts, download and extract your platform package. For a browser demo, download `todo-tree-next-demo` and open `demo-light.html` for English or `demo.html` for Chinese.
 

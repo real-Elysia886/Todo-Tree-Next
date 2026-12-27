@@ -60,7 +60,14 @@ exports.run = async function run() {
     await run('openDashboard');
     await run('refresh');
     const editor = await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(file));
+    assert.equal(await run('refreshAgentMarks'), 1, 'read external marks in the packaged extension');
+    const marks = () => vscode.languages.getDiagnostics(file).filter(d => d.source === 'Todo Tree · Agent');
+    assert.equal(marks()[0].range.start.line,1,'relocate on disk');
+    assert.match(marks()[0].message,/Replay the test/);
+    assert.doesNotMatch(marks()[0].message,/private-id/);
     await editor.edit((edit) => edit.insert(new vscode.Position(1, 0), '// TODO! dirty @editor\n'));
+    assert.equal(await run('refreshAgentMarks'), 0, 'avoid stale diagnostics in dirty documents');
+    assert.equal(marks().length,0);
     await expectCount('owner:editor', 1);
     await run('refresh');
     assert.equal((await query('owner:editor')).count, 1);

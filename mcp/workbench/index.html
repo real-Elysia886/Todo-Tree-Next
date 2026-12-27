@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Todo Tree · Agent Review</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<svg class="icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="tree" viewBox="0 0 24 24"><path d="M3 4v13q0 3 3 3h3M3 8h6M12 7l3 3 6-7M12 17l3 3 6-7"/></symbol>
+  <symbol id="searchIcon" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m16 16 5 5"/></symbol>
+  <symbol id="refreshIcon" viewBox="0 0 24 24"><path d="M4 11a8 8 0 0 1 14-5l2 3m0-6v6h-6m6 4a8 8 0 0 1-14 5l-2-3m0 6v-6h6"/></symbol>
+  <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/></symbol>
+  <symbol id="settings" viewBox="0 0 24 24"><path d="M3 6h9m5 0h4M3 18h4m5 0h9M14 4v4M9 16v4"/></symbol>
+  <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M4 15V4a1 1 0 0 1 1-1h10"/></symbol>
+</svg>
+<header>
+  <div class="brand"><svg><use href="#tree"/></svg>Todo Tree</div>
+  <span class="repo" id="workspace"></span>
+  <span class="sample" id="sample" hidden data-t="sample"></span>
+  <div class="grow"></div>
+  <button id="language" class="quiet"></button>
+  <button id="refresh" class="quiet" data-title="refresh"><svg><use href="#refreshIcon"/></svg></button>
+  <button id="settingsOpen"><svg><use href="#settings"/></svg><span data-t="policy"></span></button>
+</header>
+<main>
+  <div class="heading">
+    <div><h1 data-t="heading"></h1><div id="summary"></div></div>
+    <div class="controls">
+      <button id="policyShortcut"><svg><use href="#lock"/></svg><span id="activePolicy"></span></button>
+      <button id="grantOpen" data-t="grant"></button>
+      <button id="createOpen" class="primary" data-t="new"></button>
+    </div>
+  </div>
+  <div class="board">
+    <section class="queue">
+      <div class="filters">
+        <label class="search"><svg><use href="#searchIcon"/></svg><input type="search" id="search" data-placeholder="search" maxlength="200"></label>
+        <div class="picks">
+          <select id="status" data-title="status"></select>
+          <select id="kind" data-title="kind"></select>
+          <select id="agent" data-title="agent"></select>
+        </div>
+      </div>
+      <div id="items"></div>
+      <div class="pager"><button id="prev" data-title="prev">←</button><span id="range"></span><button id="next" data-title="next">→</button></div>
+    </section>
+    <section id="detail" aria-live="polite"></section>
+  </div>
+  <footer><svg><use href="#lock"/></svg><span data-t="footer"></span></footer>
+</main>
+<dialog id="dialog" aria-labelledby="dialogTitle">
+  <div class="dialoghead"><h2 id="dialogTitle"></h2><button id="closeDialog" class="quiet" data-title="close"><svg><use href="#close"/></svg></button></div>
+  <div id="form"></div>
+  <div id="formError" role="alert"></div>
+</dialog>
+<div id="message" role="status" hidden></div>
+<noscript>This local workbench requires JavaScript.</noscript>
+</body></html>

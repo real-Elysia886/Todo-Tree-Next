@@ -22,6 +22,19 @@ try {
     git('add', '.');
     fs.writeFileSync(file, '// FIXME P2 working @lin\n');
     const env = { ...process.env };
+    env.TODO_TREE_MARK_HOME = path.join(sandbox, 'private');
+    // Seed a virtual mark from another process, then move its line before the editor opens.
+    execFileSync(process.execPath, ['--input-type=module', '-e', `
+        import {Marks} from './mcp/dist/mcp/src/marks/service.js';
+        import {session} from './mcp/dist/mcp/src/marks/model.js';
+        const m = new Marks(process.argv[1]);
+        const actor = session(undefined, {TODO_TREE_AGENT:'fixture',TODO_TREE_CONVERSATION_ID:'private-id'});
+        const r = await m.request(actor,'cli',{action:'create',input:{kind:'uncertain',file:'中文 file.ts',line:1,
+            reason:'Check working line',verification:'Replay the test'}}, async()=>true);
+        if (r.status!=='created')throw Error('Missing review mark');
+        m.close();
+    `,root], {cwd:path.join(__dirname,'..'),env,windowsHide:true});
+    fs.writeFileSync(file, 'const sample=1;\n// FIXME P2 working @lin\n');
     delete env.ELECTRON_RUN_AS_NODE;
     // Electron may drop empty environment values and leave an incomplete Git config pair.
     for (const key of Object.keys(env)) if (/^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/.test(key)) delete env[key];

@@ -1,5 +1,9 @@
 # Todo Tree Next
 
+> **v1.3.0 · AI Agent 代码标记**
+> 通过 [MCP、CLI 和独立工作台](docs/AGENT_MARKS_CN.md)，不打开 VS Code 也能按授权记录、追溯、验证和交接虚拟代码标记。扩展保持兼容，只显示只读提示。
+
+
 [English](README.md) · [架构设计](docs/REWRITE.md) · [性能实测](docs/BENCHMARK.md) · [MCP 与命令行](mcp/README.md)
 
 在 VS Code 里按负责人和截止日期查找代码任务。提交前，单独检查这次暂存的内容，找出新增的高优先级或逾期任务。团队可以把同一条查询交给命令行和 MCP 客户端。
@@ -7,6 +11,9 @@
 ![中文任务面板，展示示例仓库、范围选择、优先级、截止日期和 Git 趋势](resources/inbox-cn.png)
 
 ## 两分钟上手
+
+如果主要使用 AI Agent，先运行 "npm run marks:serve"。工作台支持 off、manual、uncertain、core、strict 和 custom 六种模式，默认是 manual。Agent 没有明确授权时不会保存标记，源码和聊天全文不会进入仓库。
+
 
 在 [GitHub Actions](https://github.com/real-Elysia886/Todo-Tree-Next/actions/workflows/ci.yml) 打开最近一次成功的 `main` 构建。在 Artifacts 中下载并解压对应平台的安装包，或选择 `todo-tree-next-demo`，直接用浏览器打开 `demo.html` 体验中文示例。
 

@@ -1,7 +1,7 @@
 {
   "name": "elysia-todo-tree",
   "displayName": "Todo Tree Next",
-  "description": "Find and triage TODOs in VS Code. Search by owner, label or deadline, review staged changes and export Git debt reports.",
+  "description": "Review AI code marks, find TODOs by owner and deadline, and check staged changes. Works with the standalone Todo Tree MCP server and CLI.",
   "keywords": [
     "todo",
     "fixme",
@@ -10,7 +10,7 @@
     "scanner",
     "multi-root ready"
   ],
-  "version": "1.2.0",
+  "version": "1.3.0",
   "license": "MIT",
   "icon": "resources/todo-tree.png",
   "publisher": "real-Elysia886",
@@ -42,6 +42,7 @@
     "mcp:dev": "cd mcp && npm run dev",
     "mcp:test": "cd mcp && npm test",
     "mcp:pack:check": "cd mcp && npm pack --dry-run",
+    "package:agent": "npm run mcp:build && node scripts/package-agent.cjs",
     "typecheck:webview": "tsc --noEmit -p tsconfig.webview.json",
     "review": "node mcp/dist/mcp/src/check.js",
     "preview": "node scripts/preview.cjs",
@@ -51,7 +52,11 @@
     "bench:agent": "node bench/agent.js",
     "verify": "npm run scanner:test && npm run scanner:build && npm run typecheck && npm run typecheck:strict && npm run lint:check && npm run format:check && npm test && npm run mcp:test && npm run webpack",
     "test:vsix": "node scripts/package.cjs --test",
-    "test:all": "npm run verify && npm run test:vsix"
+    "test:all": "npm run verify && npm run test:workbench && npm run package:agent && npm run test:vsix",
+    "test:workbench": "npm run mcp:build && node mcp/test/workbench.browser.mjs",
+    "marks": "node mcp/dist/mcp/src/markCli.js",
+    "marks:demo": "npm run mcp:build && npm run marks -- demo",
+    "marks:serve": "npm run mcp:build && npm run marks -- serve"
   },
   "categories": [
     "Other"
@@ -588,6 +593,11 @@
         "title": "%todo-tree.command.findTask.title%",
         "category": "%todo-tree.command.category%",
         "icon": "$(search)"
+      },
+      {
+        "command": "todo-tree.refreshAgentMarks",
+        "title": "%todo-tree.command.refreshAgentMarks.title%",
+        "category": "%todo-tree.command.category%"
       },
       {
         "command": "todo-tree.openAgentContext",

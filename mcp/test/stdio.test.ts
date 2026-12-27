@@ -66,6 +66,7 @@ describe('Compiled stdio server and CI command', () => {
                 new StdioClientTransport({
                     command: process.execPath,
                     args: [path.resolve('dist/mcp/src/index.js'), root],
+                    env: { TODO_TREE_LEGACY_ANNOTATIONS: '1', TODO_TREE_MARK_HOME: root + '-private' },
                     cwd: root,
                 })
             );
@@ -119,6 +120,7 @@ describe('Compiled stdio server and CI command', () => {
         } finally {
             await client.close();
             rmSync(root, { recursive: true, force: true, maxRetries: 4 });
+            rmSync(root + '-private', { recursive: true, force: true, maxRetries: 4 });
         }
     }, 25000);
 });
