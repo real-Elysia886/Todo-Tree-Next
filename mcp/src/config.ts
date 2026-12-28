@@ -53,7 +53,7 @@ function candidateScannerPaths(): string[] {
     return candidates;
 }
 
-function findScannerPath(): string {
+export function findScannerPath(): string {
     const envPath = process.env.TODO_TREE_SCANNER_PATH;
     if (envPath) {
         if (!fs.existsSync(envPath)) throw new Error('TODO_TREE_SCANNER_PATH does not exist: ' + envPath);

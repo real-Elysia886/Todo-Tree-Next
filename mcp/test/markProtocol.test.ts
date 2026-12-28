@@ -97,6 +97,12 @@ describe('headless agent collaboration', () => {
             const policy = await call(agent, 'get_mark_policy');
             expect(policy.mode).toBe('manual');
             expect(policy.interactiveApproval).toBe(false);
+            expect(policy.capabilities).toMatchObject({ session: 'launcher', scanner: false, approval: 'workbench' });
+            expect(await call(reviewer, 'get_mark_policy')).toMatchObject({
+                source: 'client',
+                automatic: [],
+                capabilities: { session: 'process', approval: 'interactive' },
+            });
             await call(
                 agent,
                 'annotate_finding',

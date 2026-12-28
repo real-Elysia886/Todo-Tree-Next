@@ -54,6 +54,8 @@ export function dataFile(root: string, source?: string) {
     const file = path.join(directory, name + '.sqlite');
     for (const p of [base, file, file + '-wal', file + '-shm', file + '-journal']) {
         const st = lstatSync(p, { throwIfNoEntry: false });
+        if (p === base && st && (!st.isDirectory() || (process.platform !== 'win32' && (st.mode & 0o022) !== 0)))
+            throw new Error('Expected a private mark directory without group or public write access.');
         if (st?.isSymbolicLink() || (p !== base && st && (!st.isFile() || st.nlink > 1)))
             throw new Error('Unsafe mark store path.');
     }

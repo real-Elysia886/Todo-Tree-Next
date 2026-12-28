@@ -36,15 +36,33 @@
       <button id="createOpen" class="primary" data-t="new"></button>
     </div>
   </div>
+  <aside id="ciReceipt" hidden></aside>
   <div class="board">
     <section class="queue">
+      <div id="pendingGroup" hidden></div>
       <div class="filters">
         <label class="search"><svg><use href="#searchIcon"/></svg><input type="search" id="search" data-placeholder="search" maxlength="200"></label>
         <div class="picks">
           <select id="status" data-title="status"></select>
           <select id="kind" data-title="kind"></select>
           <select id="agent" data-title="agent"></select>
+          <select id="severity" data-title="risk"></select>
         </div>
+        <div class="picks facets">
+          <input id="sessionRef" list="sessions" data-title="session" maxlength="12" autocomplete="off" spellcheck="false">
+          <input id="branch" list="branches" data-title="branch" maxlength="256" autocomplete="off">
+          <input id="owner" list="owners" data-title="owner" maxlength="100" autocomplete="off">
+          <datalist id="sessions"></datalist><datalist id="branches"></datalist><datalist id="owners"></datalist>
+        </div>
+      </div>
+      <div class="selection">
+        <label class="choice"><input id="selectPage" type="checkbox" data-title="selectPage"><span id="count" aria-live="polite"></span></label>
+        <button id="clearSelected" class="quiet" data-t="clear" hidden></button>
+        <div class="grow"></div>
+        <button id="batchOpen" data-t="batch" hidden></button>
+        <button id="exportOpen" data-t="exportFile" disabled></button>
+        <button id="importOpen" data-t="importFile"></button>
+        <button id="batchesOpen" data-t="batches"></button>
       </div>
       <div id="items"></div>
       <div class="pager"><button id="prev" data-title="prev">←</button><span id="range"></span><button id="next" data-title="next">→</button></div>

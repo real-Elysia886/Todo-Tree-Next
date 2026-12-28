@@ -1,6 +1,8 @@
-# Release checks for 1.3.1
+# Release checks for 1.4.0
 
-The baseline is [517d09c](https://github.com/real-Elysia886/Todo-Tree-Next/commit/517d09c). The checks below cover the 31 findings in the 11:43 review. The twelve P1 cases are A01–A05, G01–G04, S01, E01 and E02. A green portable run alone covers only ten of them.
+The original 31-case baseline is [517d09c](https://github.com/real-Elysia886/Todo-Tree-Next/commit/517d09c). The checks below cover the 31 findings in the 11:43 review. The twelve P1 cases are A01–A05, G01–G04, S01, E01 and E02. A green portable run alone covers only ten of them.
+
+The upgrade baseline is [1.3.1](https://github.com/real-Elysia886/Todo-Tree-Next/commit/f9f894a). See the [additional v1.4.0 checks and results](https://github.com/real-Elysia886/Todo-Tree-Next/blob/main/docs/v1.4.0/RESULTS.md). CI selects Node 24 for the matrix and Node 22.17.0 for a separate Linux compatibility job. The JavaScript runtime used by a GitHub Action is independent of the Node version selected for project commands.
 
 ## Reproduce the release checks
 

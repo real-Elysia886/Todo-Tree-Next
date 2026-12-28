@@ -15,12 +15,13 @@ import { evaluate } from '../../core/policy.js';
 import { formatMarkdown, formatJson, getDefaultBaseBranch } from './debtReport.js';
 import { createBranchTodoRisk, getChangedFilesSinceBase } from './branchRisk.js';
 import { FileWatcher, type ResourceKind } from './watcher.js';
+import { serverVersion } from './marks/diagnostics.js';
 import { instructions, registerMarks } from './marks/protocol.js';
 
 const server = new McpServer(
     {
         name: 'todo-tree-mcp',
-        version: '0.3.1',
+        version: serverVersion,
     },
     { capabilities: { resources: { subscribe: true } }, instructions }
 );

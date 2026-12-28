@@ -7,6 +7,7 @@ export type Span = { file: string; line: number; column?: number; endLine?: numb
 export type Anchor = Required<Span> & {
     fileHash: string;
     lineHash: string;
+    symbolHash?: string;
     firstLineLength?: number;
     repeated?: boolean;
     before?: string;
@@ -48,7 +49,7 @@ export function relativeFile(file: string) {
 }
 
 // Read a bounded regular file only. Never follow a link into another project or the private store.
-function readSource(root: string, file: string) {
+export function readSource(root: string, file: string) {
     const full = path.resolve(workspaceRoot(root), relativeFile(file));
     if (realpathSync.native(full) !== full) throw new Error('Use the canonical source path without symlinks.');
     const max = 2 * 1024 * 1024;
@@ -109,6 +110,16 @@ export function selection(lines: string[], range: Required<Span>) {
     return out;
 }
 
+// Use a nearby declaration only as corroboration. A local variable name is not a function identity.
+export function declarationHash(lines: string[], line: number) {
+    for (let i = line - 1; i >= Math.max(0, line - 100); i--) {
+        const name = lines[i].match(
+            /^\s*(?:(?:export|async|public|private|static|default|pub)\s+)*(?:function|def|fn|func|class)\s+([\w$]+)/u
+        )?.[1];
+        if (name) return digest(name);
+    }
+}
+
 export function capture(root: string, s: Span) {
     const { hash, lines } = readSource(root, s.file);
     const range = position(lines, s);
@@ -124,6 +135,7 @@ export function capture(root: string, s: Span) {
         ...range,
         fileHash: hash,
         lineHash: digest(text),
+        symbolHash: declarationHash(lines, range.line),
         firstLineLength: excerpt[0].length,
         repeated,
         before: start ? digest(lines[start - 1]) : undefined,
@@ -133,7 +145,7 @@ export function capture(root: string, s: Span) {
 }
 
 type Index = Map<number, Map<string, number[]>>;
-function matchSource(
+export function matchSource(
     { hash, lines }: ReturnType<typeof readSource>,
     a: Anchor,
     preview: boolean,
@@ -146,7 +158,11 @@ function matchSource(
         sourceHash: hash,
         ...(preview ? { lines: lines.slice(start, start + size) } : {}),
     });
-    if (hash === a.fileHash) return at(a.line - 1);
+    if (hash === a.fileHash) {
+        // A transferred file digest alone cannot establish the integrity of its selected range.
+        if (digest(lines.slice(a.line - 1, a.endLine).join('\n')) !== a.lineHash) return { state: 'changed' };
+        return at(a.line - 1);
+    }
     // One pass per span length for all visible marks. Compare the original context when
     // resolving repeated statements, even if only one copy remains in the new file.
     let byDigest = index?.get(size);
@@ -168,6 +184,7 @@ function matchSource(
     // A single surviving copy is not proof of identity after an edit.
     if (a.repeated !== false || candidates.length !== 1) return { state: 'ambiguous' };
     const start = candidates[0];
+    if (a.symbolHash && declarationHash(lines, start + 1) !== a.symbolHash) return { state: 'ambiguous' };
     // If an enclosing declaration changed, a trailing brace alone could match
     // an unrelated function. Ask the reviewer when the nearby context is lost.
     const before = start > 0 ? lines[start - 1] : undefined;

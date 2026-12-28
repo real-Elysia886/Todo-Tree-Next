@@ -7,6 +7,8 @@ import { chromium } from 'playwright-core';
 import { demonstration } from '../dist/mcp/src/marks/demo.js';
 import { serve } from '../dist/mcp/src/marks/http.js';
 import { operator, session } from '../dist/mcp/src/marks/model.js';
+import { checkInbox } from './workbench.inbox.mjs';
+import { checkHandoff } from './workbench.handoff.mjs';
 
 const output = fileURLToPath(new URL('../../output/playwright/', import.meta.url));
 mkdirSync(output, { recursive: true });
@@ -34,6 +36,9 @@ try {
         page.setDefaultTimeout(4500);
         const problems = [];
         page.on('pageerror', (error) => problems.push(error.message));
+        page.on('response', (response) => {
+            if (!response.ok()) problems.push(new URL(response.url()).pathname + ' ' + response.status());
+        });
         page.on('console', (entry) => {
             if (entry.type() === 'error') problems.push(entry.text());
         });
@@ -249,6 +254,10 @@ try {
             marks.close();
             demo.cleanup();
         }
+    }
+    for (const locale of ['en-US', 'zh-CN']) {
+        await checkHandoff(browser, locale);
+        await checkInbox(browser, locale);
     }
 } finally {
     await browser.close();

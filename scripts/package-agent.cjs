@@ -12,12 +12,19 @@ const project = path.resolve(__dirname, '..');
 const output = path.join(project, 'output', 'agent');
 const pkg = require('../mcp/package.json');
 const npm = (cwd, ...args) =>
-    execFileSync(process.execPath, [process.env.npm_execpath, ...args], {
-        cwd,
-        encoding: 'utf8',
-        windowsHide: true,
-        timeout: 120000,
-    });
+    execFileSync(
+        process.execPath,
+        [
+            process.env.npm_execpath ?? path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js'),
+            ...args,
+        ],
+        {
+            cwd,
+            encoding: 'utf8',
+            windowsHide: true,
+            timeout: 120000,
+        }
+    );
 async function smoke(dir, archive) {
     fs.writeFileSync(path.join(dir, 'package.json'), '{"name":"review-smoke","private":true}');
     npm(dir, 'install', '--no-audit', '--no-fund', '--ignore-scripts', '--prefer-offline', archive);
@@ -50,6 +57,13 @@ async function smoke(dir, archive) {
             encoding: 'utf8',
         });
     const cli = (...args) => exec('todo-tree-marks', ...args);
+    assert.equal(JSON.parse(cli('doctor')).capabilities.scanner, false);
+    assert.equal(JSON.parse(cli('init')).previewOnly, true);
+    assert.equal(fs.existsSync(env.TODO_TREE_MARK_HOME), false);
+    assert.equal(
+        JSON.parse(fs.readFileSync(path.join(installed, 'schemas/handoff-v1.schema.json'), 'utf8')).type,
+        'object'
+    );
     assert.match(cli('store-id').trim(), /^[a-f0-9]{64}$/);
     assert.equal(JSON.parse(cli('policy')).mode, 'manual');
     assert.match(exec('todo-tree-check', '--help'), /staged/);
@@ -63,6 +77,26 @@ async function smoke(dir, archive) {
     assert.equal(report.policy.passed, true);
     assert.equal(report.added.length, 1);
     assert.equal(report.added[0].task, '// TODO P2 @lin');
+    git(
+        '-c',
+        'user.name=Installed',
+        '-c',
+        'user.email=fixture@example.invalid',
+        '-c',
+        'commit.gpgSign=false',
+        'commit',
+        '-qm',
+        'fixture'
+    );
+    const manifest = JSON.parse(cli('manifest', '--root', review, '--repository', 'test/package', '--base', 'HEAD'));
+    assert.equal(manifest.format, 'todo-tree-review');
+    const reviewFile = path.join(dir, 'review.json');
+    fs.writeFileSync(reviewFile, JSON.stringify(manifest));
+    const summary = JSON.parse(
+        exec('todo-tree-check', '--root', review, '--base', 'HEAD', '--agent-manifest', reviewFile, '--format', 'json')
+    );
+    assert.equal(summary.agent.outcome, 'advisory');
+    assert.equal(summary.agent.count, 0);
     const entry = paths['todo-tree-marks'];
     const child = spawn(process.execPath, [entry, 'demo', '--lang', 'en'], {
         cwd,
@@ -91,7 +125,22 @@ async function smoke(dir, archive) {
             headers: { 'content-type': 'application/json', 'x-todo-session': url.hash.slice(1), origin: url.origin },
             body: '{}',
         });
-        assert.equal((await res.json()).total, 4);
+        const page = await res.json();
+        assert.equal(page.total, 4);
+        const { id, version } = page.items[0];
+        const exported = await fetch(url.origin + '/api/export', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-todo-session': url.hash.slice(1), origin: url.origin },
+            body: JSON.stringify({ items: [{ id, version, reason: 'Installed handoff' }] }),
+        });
+        assert.equal(exported.status, 200);
+        const { bundle } = await exported.json();
+        assert.equal(bundle.format, 'todo-tree-handoff');
+        assert.equal(bundle.items[0].reason, 'Installed handoff');
+        const incoming = path.join(dir, 'incoming.json');
+        fs.writeFileSync(incoming, JSON.stringify(bundle));
+        assert.equal(JSON.parse(cli('receive', incoming)).items[0].action, 'add');
+        assert.equal(JSON.parse(cli('list')).total, 0, 'Preview never adds to the receiving store');
     } finally {
         clearTimeout(timeout);
         lines.close();
@@ -120,6 +169,8 @@ async function smoke(dir, archive) {
         assert.equal(client.getServerVersion().version, pkg.version);
         const read = await client.callTool({ name: 'get_mark_policy', arguments: {} });
         assert.equal(read.structuredContent.mode, 'manual');
+        assert.equal(read.structuredContent.capabilities.review.format, 'todo-tree-review/v1');
+        assert.equal(read.structuredContent.capabilities.scanner, false);
         const result = await client.callTool({
             name: 'create_mark',
             arguments: { file: 'order.ts', line: 1, kind: 'uncertain', reason: 'Check retry', verification: 'Replay' },
@@ -132,12 +183,24 @@ async function smoke(dir, archive) {
     }
 }
 async function main() {
+    if (process.argv[2] === '--installed-archive') {
+        const archive = path.resolve(process.argv[3]);
+        const dir = fs.mkdtempSync(path.join(tmpdir(), 'todo-tree-archive-'));
+        try {
+            await smoke(dir, archive);
+            console.log('Verified downloaded Agent archive ' + path.basename(archive));
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+        }
+        return;
+    }
     fs.mkdirSync(output, { recursive: true });
     const [report] = JSON.parse(
         npm(project, 'pack', './mcp', '--ignore-scripts', '--json', '--pack-destination', output)
     );
     const paths = report.files.map((f) => f.path);
     for (const asset of [
+        'schemas/handoff-v1.schema.json',
         'workbench/index.html',
         'workbench/app.css',
         'workbench/app.js',
@@ -149,7 +212,7 @@ async function main() {
         assert(paths.includes(asset), 'Missing ' + asset);
     for (const p of paths)
         assert(
-            /^(?:dist\/(?:core|mcp\/src)(?:\/marks)?\/[\w.-]+\.(?:js|d\.ts)|workbench\/(?:index\.html|app\.(?:css|js))|package\.json|README\.md|SKILL\.md|LICENSE)$/.test(
+            /^(?:dist\/(?:core|mcp\/src)(?:\/marks)?\/[\w.-]+\.(?:js|d\.ts)|schemas\/handoff-v1\.schema\.json|workbench\/(?:index\.html|app\.(?:css|js))|package\.json|README\.md|SKILL\.md|LICENSE)$/.test(
                 p
             ),
             'Unexpected ' + p

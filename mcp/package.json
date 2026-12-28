@@ -1,6 +1,6 @@
 {
   "name": "@real-elysia886/todo-tree-mcp",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Local-first AI code review marks with MCP, a CLI and a private workbench. Includes Git TODO review and optional Rust scanning.",
   "license": "MIT",
   "type": "module",
@@ -45,6 +45,7 @@
     "dist/mcp/src/marks/*.js",
     "dist/mcp/src/marks/*.d.ts",
     "workbench/*",
+    "schemas/*.json",
     "SKILL.md"
   ],
   "repository": {

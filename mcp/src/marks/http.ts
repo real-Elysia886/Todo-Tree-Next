@@ -5,6 +5,10 @@ import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { createSchema, idSchema, operator, policySchema, querySchema, requestSchema } from './model.js';
+import { revision } from '../../../core/markLocation.js';
+import type { Receipt } from './manifest.js';
+import { batchReview, inbox } from './inbox.js';
+import { batches, exportBundle, importBundle, undoBatch } from './handoff.js';
 import type { Marks } from './service.js';
 
 const assets: Record<string, [string, string]> = {
@@ -20,42 +24,50 @@ async function parseBody(req: IncomingMessage) {
     let size = 0;
     for await (const chunk of req) {
         size += chunk.length;
-        if (size > (req.url === '/api/policy' ? 65536 : 16384)) throw new Error('Request is too large.');
+        if (
+            size >
+            (['/api/export', '/api/import', '/api/batch'].includes(req.url ?? '')
+                ? 4194304
+                : req.url === '/api/policy'
+                  ? 65536
+                  : 16384)
+        )
+            throw new Error('Request is too large.');
         chunks.push(chunk);
     }
     return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
-function dispatch(marks: Marks, path: string, input: unknown, demo: boolean) {
+function dispatch(marks: Marks, path: string, input: unknown, demo: boolean, receipt?: Receipt) {
     switch (path) {
+        case '/api/batch':
+            return batchReview(marks.store, input);
+        case '/api/export':
+            return exportBundle(marks.store, input);
+        case '/api/import':
+            return importBundle(marks.store, input);
+        case '/api/undo':
+            return undoBatch(marks.store, input);
+        case '/api/batches':
+            return batches(marks.store);
         case '/api/list': {
             const query = querySchema.parse(input);
             const page = marks.store.list(query, true);
             return {
                 workspace: basename(marks.root),
+                ci: receipt && { ...receipt, current: receipt.head === revision(marks.root).commit },
                 demo,
                 policyVersion: marks.store.policyVersion(),
                 policy: marks.store.policy(),
                 pending: marks.store.pending(),
                 ...page,
-                items: page.items.map(({ id, anchor, version, status, kind, origin, updated, reason, assignee }) => ({
-                    id,
-                    file: anchor.file,
-                    line: anchor.line,
-                    version,
-                    status,
-                    kind,
-                    agent: origin.agent,
-                    updated,
-                    reason,
-                    assignee,
-                })),
+                items: inbox(marks.root, page.items),
             };
         }
         case '/api/detail': {
             const { id } = z.object({ id: idSchema }).strict().parse(input);
-            const { m, location, handoff, currentEvidence } = marks.detail(id);
-            return { ...m, location, handoff, currentEvidence };
+            const { m, ...detail } = marks.detail(id);
+            return { ...m, ...detail };
         }
         case '/api/create':
             return marks.request(operator, 'workbench', {
@@ -87,7 +99,7 @@ function dispatch(marks: Marks, path: string, input: unknown, demo: boolean) {
     }
 }
 
-export async function serve(marks: Marks, port = 0, demo = false) {
+export async function serve(marks: Marks, port = 0, demo = false, receipt?: Receipt) {
     const key = randomBytes(32).toString('hex');
     let host = '';
     const server = createServer(
@@ -127,7 +139,7 @@ export async function serve(marks: Marks, port = 0, demo = false) {
                 return deny();
             res.setHeader('Content-Type', 'application/json; charset=utf-8');
             try {
-                res.end(JSON.stringify(await dispatch(marks, path, await parseBody(req), demo)));
+                res.end(JSON.stringify(await dispatch(marks, path, await parseBody(req), demo, receipt)));
             } catch (e) {
                 const message =
                     e instanceof z.ZodError

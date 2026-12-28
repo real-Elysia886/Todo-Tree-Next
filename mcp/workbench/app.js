@@ -11,7 +11,17 @@
     const labels = {
         new: ['＋ 新建标记', '+ New mark'],
         sample: ['示例项目', 'Demo'],
-        heading: ['Agent 标记工作台', 'Agent review marks'],
+        heading: ['Agent 复核收件箱', 'Agent Inbox'],
+        session: ['会话短码', 'Session ref'],
+        branch: ['分支', 'Branch'],
+        owner: ['负责人', 'Owner'],
+        locate: ['待定位', 'Locate'],
+        verify: ['待验证', 'Verify'],
+        confirm: ['待确认', 'Confirm'],
+        closed: ['已关闭', 'Closed'],
+        batch: ['批量处理', 'Batch edit'],
+        assign: ['分派', 'Assign'],
+        waiting: ['待授权', 'Awaiting approval'],
         refresh: ['刷新标记', 'Refresh marks'],
         policy: ['标记策略', 'Mark policy'],
         grant: ['一次性授权', 'Approve once'],
@@ -68,9 +78,42 @@
         save: ['保存', 'Save'],
         back: ['返回列表', 'Back to list'],
         cancel: ['取消', 'Cancel'],
+        selectPage: ['选择本页', 'Select this page'],
+        clear: ['清空', 'Clear'],
+        exportFile: ['导出', 'Export'],
+        importFile: ['导入交接包', 'Import handoff'],
+        batches: ['撤销导入', 'Undo import'],
+        add: ['新增', 'Add'],
+        duplicate: ['重复，跳过', 'Duplicate, skipped'],
+        conflict: ['冲突，保留本地', 'Conflict, kept local'],
+        remove: ['移除', 'Remove'],
+        defer: ['延期提醒', 'Defer reminder'],
+        risk: ['风险等级', 'Risk level'],
+        evidence: ['记录人工检查', 'Record human check'],
+        low: ['低风险', 'Low'],
+        normal: ['普通风险', 'Normal'],
+        high: ['高风险', 'High'],
+        highest: ['严重风险', 'Critical risk'],
+        reliable: ['位置可信', 'Location verified'],
+        candidate: ['待确认候选', 'Candidate to review'],
+        missing: ['暂无验证', 'No evidence'],
+        current: ['验证有效', 'Current evidence'],
+        expired: ['验证已过期', 'Expired evidence'],
+        passed: ['通过', 'Passed'],
+        failed: ['失败', 'Failed'],
+        inconclusive: ['尚无结论', 'Inconclusive'],
+        confirmCandidate: ['核对候选位置', 'Review candidate'],
+        useCandidate: ['确认重绑', 'Confirm reattachment'],
     };
     const t = (id) => (Object.hasOwn(labels, id) ? labels[id][zh ? 0 : 1] : id);
     const kinds = ['uncertain', 'critical', 'unverified', 'workaround', 'assumption', 'user'];
+    const risks = ['low', 'normal', 'high', 'critical'];
+    const riskLabel = (risk) => t(risk === 'critical' ? 'highest' : risk);
+    const riskBadge = (risk) => {
+        const node = badge(risk, 'risk');
+        node.textContent = riskLabel(risk);
+        return node;
+    };
     const modes = ['manual', 'uncertain', 'core', 'strict', 'custom', 'off'];
     const states = ['open', 'review', 'accepted', 'resolved', 'dismissed'];
     const el = (tag, cls = '', text = '') => {
@@ -146,6 +189,10 @@
         messageTimer,
         current;
     const limit = 7;
+    // Keep the versions that were actually selected, including across filters and refreshes.
+    const selected = new Map();
+    const maxItems = 200;
+    const maxBytes = 2 * 1024 * 1024;
     function notify(message) {
         $('message').textContent = message;
         $('message').hidden = false;
@@ -155,8 +202,10 @@
         }, 4000);
     }
     function problem(e) {
-        if ($('dialog').open) $('formError').textContent = e.message;
-        else notify(e.message);
+        if ($('dialog').open) {
+            $('formError').textContent = e.message;
+            if ($('form').querySelector('.handoff')) $('formError').scrollIntoView({ block: 'nearest' });
+        } else notify(e.message);
     }
     async function api(name, data = {}) {
         const res = await fetch('/api/' + name, {
@@ -171,6 +220,12 @@
             );
         const body = await res.json();
         if (!res.ok) {
+            if (body.error?.startsWith('Preview changed.'))
+                throw Error(
+                    tr('预览已过期，请重新预览并确认。', 'Preview expired. Refresh the preview and confirm again.')
+                );
+            if (body.error === 'Commit changed. Refresh and verify this revision.')
+                throw Error(tr('提交已变更。请刷新并核验新版本。', body.error));
             if (body.error === 'Policy changed; reload and retry.')
                 throw Error(
                     tr(
@@ -186,7 +241,8 @@
         $('formError').textContent = '';
         $('dialogTitle').textContent = title;
         $('form').replaceChildren(...children);
-        $('dialog').showModal();
+        if (!$('dialog').open) $('dialog').showModal();
+        $('dialog').scrollTop = 0;
     }
     function actions(label, handler) {
         return group(
@@ -219,6 +275,12 @@
         $('settingsOpen').setAttribute('aria-label', t('policy'));
         $('search').placeholder = t('search');
         $('search').setAttribute('aria-label', t('search'));
+        for (const id of ['sessionRef', 'branch', 'owner']) $(id).placeholder = t(id === 'sessionRef' ? 'session' : id);
+        opts(
+            $('severity'),
+            [['', tr('全部风险', 'All risks')], ...risks.map((r) => [r, riskLabel(r)])],
+            $('severity').value
+        );
         $('language').textContent = zh ? 'EN' : '中文';
         for (const [id, arr] of [
             ['status', states],
@@ -233,6 +295,10 @@
     function query() {
         return {
             search: $('search').value.trim() || undefined,
+            sessionRef: $('sessionRef').value.trim().toLowerCase() || undefined,
+            branch: $('branch').value.trim() || undefined,
+            assignee: $('owner').value.trim() || undefined,
+            risk: $('severity').value || undefined,
             kind: $('kind').value || undefined,
             agent: $('agent').value || undefined,
             status: $('status').value || undefined,
@@ -240,10 +306,61 @@
             offset,
         };
     }
+    function selectionBar() {
+        const rows = page.items;
+        const count = rows.filter(({ id }) => selected.has(id)).length;
+        const all = $('selectPage');
+        all.disabled = !rows.length;
+        all.checked = !!count && count === rows.length;
+        all.indeterminate = !!count && count < rows.length;
+        $('count').textContent = selected.size
+            ? tr('已选 ' + selected.size, selected.size + ' selected')
+            : t('selectPage');
+        $('clearSelected').hidden = !selected.size;
+        $('batchOpen').hidden = !selected.size;
+        $('exportOpen').disabled = !selected.size;
+        for (const node of $('items').querySelectorAll('input[type=checkbox]')) node.checked = selected.has(node.value);
+    }
+    function toggleRows(rows, checked) {
+        const additions = rows.filter(({ id }) => !selected.has(id));
+        if (!checked) {
+            for (const { id } of rows) selected.delete(id);
+        } else if (selected.size + additions.length > maxItems) {
+            notify(tr('每次最多选择 200 条。', 'Select up to 200 marks at a time.'));
+        } else {
+            for (const { id, version } of additions) selected.set(id, { id, version });
+        }
+        selectionBar();
+    }
     function drawList() {
         const { items, total, workspace, policy, demo, summary: sums } = page;
         $('workspace').textContent = workspace;
         $('workspace').title = workspace;
+        const ci = page.ci,
+            summaryBox = $('ciReceipt');
+        summaryBox.hidden = !ci;
+        if (ci) {
+            const title = ci.current
+                ? tr('可信 CI · 标记审查', 'Trusted CI · Agent review')
+                : tr('历史 CI 结果 · 提交已变更', 'Previous CI result · commit changed');
+            summaryBox.replaceChildren(
+                el('strong', '', title + ' · ' + (ci.outcome === 'passed' ? t('passed') : tr('需复核', 'Blocked'))),
+                el('p', '', [ci.repository, ci.head, ci.reviewer, ci.time].join(' · ')),
+                el(
+                    'small',
+                    'muted',
+                    tr('仅限已声明的仓库清单', 'Declared repository manifest only') +
+                        ' · ' +
+                        ci.blocked +
+                        ' / ' +
+                        ci.count +
+                        tr(' 条阻断', ' blocking') +
+                        ' · ' +
+                        riskLabel(ci.minimum) +
+                        '+'
+                )
+            );
+        }
         $('sample').hidden = !demo;
         const open = sums.status.open || 0,
             review = sums.status.review || 0;
@@ -254,6 +371,7 @@
         $('activePolicy').textContent = t(policy.workspace.mode);
         $('grantOpen').disabled = policy.workspace.mode === 'off';
         $('createOpen').disabled = policy.workspace.mode === 'off';
+        $('importOpen').disabled = policy.workspace.mode === 'off';
         $('grantOpen').classList.toggle('active', page.pending.length > 0);
         $('grantOpen').textContent = t('grant') + ' (' + page.pending.length + ')';
         $('range').textContent = total ? offset + 1 + '–' + (offset + items.length) + ' / ' + total : '0 / 0';
@@ -262,36 +380,71 @@
         const selectedAgent = $('agent').value;
         const values = new Set([...Object.keys(sums.agent), selectedAgent].filter(Boolean));
         opts($('agent'), [['', t('agent')], ...Array.from(values, (a) => [a, a])], selectedAgent);
+        const pending = $('pendingGroup');
+        pending.hidden = !page.pending.length;
+        pending.replaceChildren(btn(t('waiting') + ' · ' + page.pending.length, grant, 'quiet'));
+        for (const [id, key] of [
+            ['sessions', 'sessionRef'],
+            ['branches', 'branch'],
+            ['owners', 'assignee'],
+        ]) {
+            const values = new Set(items.map((row) => row[key]).filter(Boolean));
+            $(id).replaceChildren(...[...values].map((value) => new Option(value, value)));
+        }
         const list = $('items');
         list.replaceChildren();
-        for (const row of items) {
-            const b = btn(
-                '',
-                async () => {
-                    active = row.id;
-                    document.body.classList.add('detail-open');
-                    await select(row.id, ++sequence);
-                    if (matchMedia('(max-width:760px)').matches) window.scrollTo(0, 0);
-                },
-                'entry'
-            );
-            b.dataset.id = row.id;
-            b.setAttribute('aria-pressed', String(active === row.id));
-            const file = el('span', 'filename', row.file + ':' + row.line + (row.assignee ? '  @' + row.assignee : ''));
-            file.title = file.textContent;
-            b.append(
-                group(
-                    'row',
-                    badge(row.kind, 'kind'),
-                    badge(row.status, 'status'),
-                    el('span', 'grow'),
-                    el('span', 'truncate', row.agent)
-                ),
-                el('span', 'reason', row.reason),
-                file
-            );
-            list.append(b);
+        for (const key of ['locate', 'verify', 'confirm', 'closed']) {
+            const rows = items.filter((row) => row.group === key);
+            if (!rows.length) continue;
+            const heading = el('h3', 'inbox-title', t(key) + ' · ' + rows.length);
+            heading.dataset.group = key;
+            list.append(heading);
+            for (const row of rows) {
+                const b = btn(
+                    '',
+                    async () => {
+                        active = row.id;
+                        document.body.classList.add('detail-open');
+                        await select(row.id, ++sequence);
+                        if (matchMedia('(max-width:760px)').matches) window.scrollTo(0, 0);
+                    },
+                    'entry'
+                );
+                b.dataset.id = row.id;
+                b.setAttribute('aria-pressed', String(active === row.id));
+                const file = el(
+                    'span',
+                    'filename',
+                    row.file + ':' + row.line + (row.assignee ? '  @' + row.assignee : '')
+                );
+                file.title = file.textContent;
+                b.append(
+                    group(
+                        'row',
+                        badge(row.kind, 'kind'),
+                        badge(row.status, 'status'),
+                        riskBadge(row.risk),
+                        el('span', 'grow'),
+                        el('span', 'truncate', row.agent)
+                    ),
+                    el('span', 'reason', row.reason),
+                    file,
+                    el(
+                        'span',
+                        'row-meta',
+                        [row.sessionRef, row.branch, row.deferUntil && tr('提醒 ', 'Remind ') + row.deferUntil]
+                            .filter(Boolean)
+                            .join(' · ')
+                    )
+                );
+                const { control, wrap } = check('', selected.has(row.id));
+                control.value = row.id;
+                control.setAttribute('aria-label', tr('选择 ', 'Select ') + row.reason);
+                control.onchange = () => toggleRows([row], control.checked);
+                list.append(group('pick-row', wrap, b));
+            }
         }
+        selectionBar();
         if (!items.length) {
             list.append(
                 empty(tr('没有匹配的标记', 'No matches'), tr('标记出现后可在这里复核。', 'New marks will appear here.'))
@@ -304,7 +457,9 @@
             b.setAttribute('aria-pressed', String(b.dataset.id === id));
         if (!id) {
             current = undefined;
-            const hasFilter = ['search', 'agent', 'status', 'kind'].some((k) => $(k).value);
+            const hasFilter = ['search', 'agent', 'status', 'kind', 'owner', 'sessionRef', 'branch', 'severity'].some(
+                (k) => $(k).value
+            );
             const box = empty(
                 hasFilter
                     ? tr('试试其他筛选条件', 'Try a different filter')
@@ -326,6 +481,9 @@
         drawDetail(detail);
     }
     async function load(silent = false) {
+        if (!silent) clearTimeout(debounce);
+        const ref = $('sessionRef').value.trim();
+        if (ref && !/^[a-f0-9]{12}$/i.test(ref)) return;
         const ticket = ++sequence;
         const next = await api('list', query());
         if (ticket !== sequence) return;
@@ -383,6 +541,97 @@
     function rangeLabel(a) {
         return a.file + ':' + a.line + ':' + a.column + '–' + a.endLine + ':' + a.endColumn;
     }
+    function basisText(codes) {
+        const names = {
+            file: tr('文件指纹', 'File fingerprint'),
+            line: tr('选区指纹', 'Selection fingerprint'),
+            context: tr('邻近内容', 'Nearby context'),
+            'git-rename': tr('Git 重命名', 'Git rename'),
+            blob: tr('Git 对象内容', 'Git blob'),
+            symbol: tr('符号名称', 'Symbol name'),
+        };
+        return codes.map((code) => names[code] || code).join(' · ');
+    }
+    function candidateReview(m, candidate) {
+        const { range, sourceHash, basis } = candidate;
+        modal(
+            t('confirmCandidate'),
+            el('p', 'muted', tr('原位置', 'Original location')),
+            el('code', '', rangeLabel(m.anchor)),
+            el('p', 'muted', t('candidate')),
+            el('code', '', rangeLabel(range)),
+            el('p', '', basisText(basis)),
+            el('hr'),
+            el(
+                'p',
+                '',
+                tr(
+                    '请先核对目标文件。确认后会开始新一轮验证，已有证据保留在历史中。',
+                    'Check the target file first. Reattachment starts a new round. Earlier evidence stays in history.'
+                )
+            ),
+            actions(t('useCandidate'), async () => {
+                await api('review', {
+                    id: m.id,
+                    version: m.version,
+                    action: 'reanchor',
+                    range,
+                    expectedHash: sourceHash,
+                    expectedCommit: m.reviewCommit,
+                });
+                await done(tr('已重绑，请重新验证。', 'Reattached. Verify the new location.'));
+            })
+        );
+    }
+    function locationEvidence(m, closed) {
+        const { state, candidate, basis, reason } = m.tracking;
+        const reasons = {
+            'no-history': tr('缺少可核对的 Git 历史', 'No verifiable Git history'),
+            ambiguous: tr('多个匹配，无法唯一定位', 'Multiple matching locations'),
+            missing: tr('未找到文件或原选区', 'File or original selection not found'),
+            'path-reused': tr('原路径已被复用', 'Original path reused'),
+            limited: tr('搜索范围受限', 'Limited search scope'),
+            changed: tr('选区或邻近内容已改变', 'Selection or context changed'),
+        };
+        const block = group('tracking');
+        block.dataset.tracking = state;
+        if (state === 'candidate' && candidate) {
+            block.append(el('h3', '', t('candidate')), el('code', '', rangeLabel(candidate.range)));
+            if (!closed) block.append(btn(t('confirmCandidate'), () => candidateReview(m, candidate)));
+        } else if (state === 'uncertain') {
+            block.append(
+                el('p', 'stale', reasons[reason] || tr('依据不足，请人工核对。', 'Review the location manually.'))
+            );
+        }
+        const evidence = basisText(candidate?.basis || basis);
+        if (evidence) block.append(el('p', 'muted', tr('匹配依据 · ', 'Matched by · ') + evidence));
+        return block;
+    }
+    function evidenceDetails(event, m) {
+        const evidence = event.evidence;
+        const source = {
+            agent: tr('Agent 自述', 'Agent report'),
+            human: tr('人工确认', 'Human check'),
+            ci: tr('可信 CI', 'Trusted CI'),
+        }[evidence.source];
+        const card = group(
+            'evidence',
+            group('row', badge(evidence.result, 'result'), el('b', '', source)),
+            el('p', '', evidence.check)
+        );
+        card.dataset.source = evidence.source;
+        if (
+            event.at !== m.currentEvidence ||
+            event.round !== (m.round ?? 1) ||
+            (event.sourceHash && event.sourceHash !== m.location.sourceHash)
+        )
+            card.append(el('small', '', tr('历史验证', 'Previous evidence')));
+        if (evidence.ciUrl) card.append(el('code', '', evidence.ciUrl));
+        if (event.git?.commit) card.append(el('small', '', 'Git · ' + event.git.commit));
+        else card.append(el('small', '', tr('未绑定提交，仅供本地参考', 'Local reference without a commit')));
+        if (event.sourceHash) card.append(el('small', '', tr('文件指纹 · ', 'File fingerprint · ') + event.sourceHash));
+        return card;
+    }
     function drawDetail(m) {
         const pane = $('detail');
         const back = btn('← ' + t('back'), () => document.body.classList.remove('detail-open'), 'quiet');
@@ -394,6 +643,8 @@
             el('span', 'grow'),
             el('span', 'time', date(m.updated))
         );
+        const closed = ['dismissed', 'resolved'].includes(m.status);
+        if (m.risk) tags.insertBefore(riskBadge(m.risk), tags.querySelector('.grow'));
         const loc = m.location,
             ref = loc.range || m.anchor;
         const code = group(
@@ -412,20 +663,21 @@
                     el(
                         'span',
                         '',
-                        tr(
-                            '定位未确认，请核对原位置后手动重新定位。',
-                            'Check the original location before reattaching.'
-                        )
+                        tr('定位未确认，请先核对上方原位置。', 'Review the original location above before reattaching.')
                     )
                 )
             );
         pane.replaceChildren(back, tags, el('h2', '', m.reason), code);
+        if (m.tracking) pane.append(locationEvidence(m, closed));
         if (m.snapshot) {
             const before = summary(tr('标记时的代码', 'Captured source') + ' · ' + rangeLabel(m.anchor));
             before.append(lines(m.snapshot, m.anchor.line));
             pane.append(before);
         }
-        pane.append(el('h3', '', tr('如何验证', 'How to verify')), el('p', 'verify', m.verification));
+        const verifyHeading = group('row verification-head', el('h3', '', tr('如何验证', 'How to verify')));
+        verifyHeading.append(el('span', 'muted', tr('第 ' + (m.round ?? 1) + ' 轮', 'Round ' + (m.round ?? 1))));
+        if (m.verificationState) verifyHeading.append(badge(m.verificationState, 'verification'));
+        pane.append(verifyHeading, el('p', 'verify', m.verification));
         const info = el('dl');
         const fieldValue = (k, ...v) => {
             const dd = el('dd');
@@ -439,6 +691,10 @@
             o.agent + ' · ' + events[0].tool + ' · ' + t(events[0].via) + (o.model ? ' · ' + o.model : '')
         );
         if (chat.title) fieldValue(tr('对话', 'Conversation'), chat.title);
+        if (m.transfer) {
+            fieldValue(tr('交接来源', 'Handoff source'), m.transfer.id + ' · v' + m.transfer.version);
+            fieldValue(tr('外部验证轮次', 'Source round'), String(m.transfer.round));
+        }
         if (events[0].via !== 'reviewer')
             fieldValue(
                 chat.source === 'local' ? tr('本地关联 ID', 'Local reference') : tr('对话 ID', 'Conversation ID'),
@@ -464,6 +720,7 @@
             fieldValue(tr('重新定位时 Git', 'Git at reattachment'), m.anchorGit.commit.slice(0, 10));
         if (m.recurrenceOf) fieldValue(tr('历史标记', 'Previous finding'), m.recurrenceOf, copyButton(m.recurrenceOf));
         if (m.assignee) fieldValue(tr('负责人', 'Assigned to'), m.assignee);
+        if (m.deferUntil) fieldValue(tr('提醒日期', 'Reminder date'), m.deferUntil);
         if (o.agent === 'Claude Code' && chat.source === 'launcher' && /^[0-9a-f-]{36}$/i.test(chat.id)) {
             const resume = 'todo-tree-marks claude --resume ' + chat.id;
             fieldValue(tr('继续对话', 'Continue'), el('code', '', resume), copyButton(resume));
@@ -471,7 +728,6 @@
         if (loc.state === 'moved') fieldValue(tr('原位置', 'Original location'), el('code', '', rangeLabel(m.anchor)));
         pane.append(el('hr'), info);
         const toolbar = group('toolbar');
-        const closed = ['dismissed', 'resolved'].includes(m.status);
         const add = (action, cls = '') => toolbar.append(btn(t(action), () => review(m, action), cls));
         if (closed) add('reopen', 'primary');
         else {
@@ -491,6 +747,11 @@
             add('dismiss');
             add('note');
             add('reanchor');
+            if (m.risk) {
+                add('evidence');
+                if (m.kind !== 'critical') add('risk');
+                add('defer');
+            }
             if (['accepted', 'review'].includes(m.status)) add('reopen', 'quiet');
         }
         toolbar.append(copyButton(m.handoff, t('handoff')));
@@ -519,8 +780,12 @@
             );
             if (event.via !== 'reviewer')
                 item.append(el('small', '', t(event.actor.conversation.source) + ' · ' + event.actor.conversation.id));
+            if (event.round) item.append(el('small', '', tr('第 ' + event.round + ' 轮', 'Round ' + event.round)));
             if (event.verification) item.append(el('p', '', tr('验证建议 · ', 'Check · ') + event.verification));
-            if (event.git?.commit) item.append(el('small', '', event.git.commit.slice(0, 10)));
+            if (event.evidence) item.append(evidenceDetails(event, m));
+            else if (event.git?.commit) item.append(el('small', '', event.git.commit.slice(0, 10)));
+            if (event.risk) item.append(el('p', '', riskLabel(event.risk)));
+            if (event.deferUntil) item.append(el('p', '', event.deferUntil));
             if (event.range) item.append(el('small', '', rangeLabel(event.range)));
             if (event.note) item.append(el('p', '', event.note));
             if (event.assignee) item.append(el('p', '', tr('分派给 ', 'Assigned to ') + event.assignee));
@@ -547,7 +812,11 @@
                                 )
                             ),
                             actions(tr('永久删除', 'Delete permanently'), async () => {
+                                // A pending list response must not request details for the deleted row.
+                                clearTimeout(debounce);
+                                ++sequence;
                                 await api('forget', { id: m.id, version: m.version });
+                                selected.delete(m.id);
                                 document.body.classList.remove('detail-open');
                                 await done(tr('已删除本地记录', 'Local record removed'));
                             })
@@ -614,7 +883,8 @@
                     reason: singleLine(reason),
                     verification: singleLine(verification),
                 });
-                for (const k of ['search', 'kind', 'agent', 'status']) $(k).value = '';
+                for (const k of ['search', 'kind', 'agent', 'status', 'owner', 'sessionRef', 'branch', 'severity'])
+                    $(k).value = '';
                 offset = 0;
                 active = result.mark.id;
                 if (result.status === 'duplicate') $('search').value = active;
@@ -638,6 +908,55 @@
         line.type = 'number';
         line.min = '1';
         const fields = [el('p', 'muted', m.reason)];
+        const risk = menu(
+            risks.map((value) => [value, riskLabel(value)]),
+            m.risk
+        );
+        const reminder = input(m.deferUntil || '');
+        reminder.type = 'date';
+        const description = input('', 800);
+        description.dataset.limit = '800';
+        description.required = action === 'evidence';
+        const result = menu(
+            ['inconclusive', 'failed', 'passed'].map((value) => [value, t(value)]),
+            'inconclusive'
+        );
+        const closing = action === 'resolve' || action === 'dismiss';
+        if (closing && ['high', 'critical'].includes(m.risk)) {
+            note.required = true;
+            fields.push(
+                el(
+                    'p',
+                    'muted',
+                    tr('高风险项需逐条填写复核理由。', 'Explain this decision for the individual high-risk mark.')
+                )
+            );
+        }
+        if (action === 'risk') fields.push(field(t('risk'), risk));
+        if (action === 'defer') {
+            fields.push(
+                field(tr('提醒日期（留空取消延期）', 'Reminder date (leave blank to clear)'), reminder),
+                el(
+                    'p',
+                    'muted',
+                    tr(
+                        '延期只改变提醒日期，仍需复核。',
+                        'Deferral only changes the reminder date. Review is still required.'
+                    )
+                )
+            );
+        }
+        if (action === 'evidence' || action === 'resolve') {
+            fields.push(
+                field(
+                    action === 'evidence'
+                        ? tr('实际执行的检查', 'Check performed')
+                        : tr('已通过的检查（选填）', 'Check passed (optional)'),
+                    description
+                )
+            );
+            if (action === 'evidence') fields.push(field(tr('检查结果', 'Result'), result));
+        }
         if (action === 'reanchor')
             fields.push(
                 field(tr('新文件（相对路径）', 'New relative file path'), file),
@@ -645,7 +964,9 @@
             );
         if (action === 'note' || action === 'accept')
             fields.push(field(tr('分派给用户或 Agent', 'Assign to a user or agent'), assignee));
-        fields.push(field(tr('复核备注', 'Review note'), note));
+        fields.push(
+            field(note.required ? tr('复核理由（必填）', 'Reason (required)') : tr('复核备注', 'Review note'), note)
+        );
         modal(
             t(action),
             ...fields,
@@ -654,6 +975,18 @@
                     id: m.id,
                     version: m.version,
                     action,
+                    expectedCommit: m.reviewCommit,
+                    ...(['resolve', 'dismiss', 'evidence'].includes(action)
+                        ? { expectedHash: m.location.sourceHash }
+                        : {}),
+                    ...(action === 'defer' ? { deferUntil: reminder.value || null } : {}),
+                    ...(action === 'risk' ? { risk: risk.value } : {}),
+                    ...(action === 'evidence' || action === 'resolve'
+                        ? {
+                              check: singleLine(description) || undefined,
+                              result: action === 'resolve' ? 'passed' : result.value,
+                          }
+                        : {}),
                     note: singleLine(note) || undefined,
                     assignee: assignee.value.trim() || undefined,
                     range: action === 'reanchor' ? { file: file.value, line: Number(line.value) } : undefined,
@@ -661,6 +994,307 @@
                 await done(tr('已更新标记', 'Mark updated'));
             })
         );
+    }
+    function transfer(title, ...children) {
+        modal(title, group('handoff', ...children));
+    }
+    // Never let an old preview overwrite a new dialog or commit after cancellation.
+    async function transferRequest(task, writing = false) {
+        const form = $('form').firstElementChild;
+        const dialog = $('dialog');
+        if (form.inert) return;
+        form.inert = true;
+        $('formError').textContent = '';
+        $('closeDialog').disabled = writing;
+        const stop = (event) => event.preventDefault();
+        if (writing) dialog.addEventListener('cancel', stop);
+        try {
+            const data = await task();
+            if (dialog.open && form.isConnected) return data;
+        } catch (error) {
+            if (dialog.open && form.isConnected) problem(error);
+        } finally {
+            form.inert = false;
+            if (writing) {
+                dialog.removeEventListener('cancel', stop);
+                $('closeDialog').disabled = false;
+            }
+        }
+    }
+    function startTransfer(title, task) {
+        transfer(title, el('p', 'muted', tr('正在核对…', 'Checking…')));
+        task().catch(problem);
+    }
+    function transferRow({ id, action, localId, reason, title, file, line }, item) {
+        const row = group('transfer-item', badge(action, 'action'), el('code', '', id));
+        if (localId && localId !== id) row.append(el('code', '', tr('本地 ', 'Local ') + localId));
+        if (title) row.append(el('p', '', file + ':' + line + ' · ' + title));
+        if (reason) {
+            const reasons = new Map([
+                ['Stale mark version.', '标记已更新。'],
+                ['Mark removed.', '标记已删除。'],
+                ['Closed mark.', '标记已关闭。'],
+                ['Modified locally.', '本地已修改。'],
+                ['Different source version or content.', '来源版本或内容不一致。'],
+                ['Existing local mark or duplicate finding.', '本地已有记录或发现重复问题。'],
+            ]);
+            row.append(el('p', 'muted', zh ? reasons.get(reason) || reason : reason));
+        }
+        if (item) {
+            row.append(
+                el('p', '', item.anchor.file + ':' + item.anchor.line + ' · ' + item.source + ' · v' + item.version),
+                el('p', '', t(item.kind) + ' · ' + item.reason),
+                el('p', '', tr('验证 · ', 'Verify · ') + item.verify)
+            );
+        }
+        return row;
+    }
+    function handoffText(text) {
+        const control = el('textarea');
+        control.rows = 2;
+        control.dataset.limit = '800';
+        control.required = true;
+        control.value = text;
+        return control;
+    }
+    const tooLarge = () => Error(tr('交接包最大为 2 MiB。', 'Handoff files must be no larger than 2 MiB.'));
+    async function exportMarks(items, previous, download = false) {
+        const preview = await transferRequest(() => api('export', { items, previous }));
+        if (!preview) return;
+        const { bundle, conflicts } = preview;
+        if (conflicts.length) {
+            transfer(
+                tr('导出冲突', 'Export conflicts'),
+                el(
+                    'p',
+                    '',
+                    tr('未下载文件。请刷新后重新选择以下标记。', 'No download. Refresh and select these marks again.')
+                ),
+                ...conflicts.map((item) => transferRow({ ...item, action: 'conflict' })),
+                actions(tr('移出选择并刷新', 'Deselect conflicts and refresh'), async () => {
+                    for (const { id } of conflicts) selected.delete(id);
+                    $('dialog').close();
+                    await load();
+                })
+            );
+            return;
+        }
+        const json = JSON.stringify(bundle, null, 2);
+        const file = new Blob([json], { type: 'application/json' });
+        if (file.size > maxBytes) throw tooLarge();
+        if (download && JSON.stringify(previous, null, 2) === json) {
+            const link = el('a');
+            link.href = URL.createObjectURL(file);
+            link.download = 'todo-tree-handoff-v1.json';
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+            $('dialog').close();
+            return;
+        }
+        const exact = summary(tr('完整文件预览', 'Preview entire file'));
+        exact.append(el('pre', '', json));
+        const edit = tr('更新预览', 'Update preview');
+        let changed = false;
+        const rows = bundle.items.map(({ id, version, source, kind, anchor, reason, verify }) => {
+            const why = handoffText(reason);
+            const how = handoffText(verify);
+            why.oninput = how.oninput = () => {
+                changed = true;
+                exact.hidden = true;
+                toolbar.lastChild.textContent = edit;
+            };
+            return {
+                fields: group(
+                    'transfer-item',
+                    el('h3', '', anchor.file + ':' + anchor.line + ' · ' + t(kind)),
+                    el('code', '', source + ' · ' + id + ' · v' + version),
+                    field(tr('原因', 'Reason'), why),
+                    field(tr('验证步骤', 'Verification steps'), how)
+                ),
+                read: () => ({ id, version, reason: singleLine(why), verify: singleLine(how) }),
+            };
+        });
+        const toolbar = actions(tr('确认下载', 'Confirm download'), () =>
+            exportMarks(
+                rows.map((row) => row.read()),
+                bundle,
+                !changed
+            )
+        );
+        transfer(
+            tr('预览交接包', 'Preview handoff') + ' · ' + rows.length,
+            el(
+                'p',
+                'muted',
+                tr(
+                    '请删去文字中的私密信息，核对相对路径。编辑只影响本次导出，来源使用包内别名。',
+                    'Remove sensitive text and check relative paths. Edits affect this file only. Sources use aliases unique to this handoff.'
+                )
+            ),
+            exact,
+            ...rows.map((row) => row.fields),
+            toolbar
+        );
+        if (download) problem(Error(tr('内容有变化，请重新核对。', 'The file changed. Review it again.')));
+    }
+    function chooseFile() {
+        const file = el('input');
+        file.type = 'file';
+        file.accept = 'application/json,.json';
+        transfer(
+            t('importFile'),
+            el(
+                'p',
+                'muted',
+                tr(
+                    '只导入 v1 交接包。文件在本机校验，预览不会写入标记。',
+                    'Select a v1 handoff. Validation runs locally. Previewing leaves marks untouched.'
+                )
+            ),
+            field('JSON · 2 MiB', file),
+            actions(tr('预览导入', 'Preview import'), async () => {
+                const source = file.files[0];
+                if (!source) throw Error(tr('请选择交接文件。', 'Choose a handoff file.'));
+                if (source.size > maxBytes) throw tooLarge();
+                const data = await transferRequest(async () => {
+                    try {
+                        return {
+                            bundle: JSON.parse(
+                                new TextDecoder('utf-8', { fatal: true }).decode(await source.arrayBuffer())
+                            ),
+                        };
+                    } catch {
+                        throw Error(tr('请选择有效的 UTF-8 JSON 文件。', 'Choose a valid UTF-8 JSON file.'));
+                    }
+                });
+                if (data) await transferPlan('import', data);
+            })
+        );
+    }
+    async function batches() {
+        const result = await transferRequest(() => api('batches'));
+        if (!result) return;
+        transfer(
+            t('batches'),
+            result.batches.length
+                ? el(
+                      'p',
+                      'muted',
+                      tr('选择一批查看可撤销的标记。', 'Choose a batch to preview which marks can be removed.')
+                  )
+                : empty(tr('没有可撤销的导入', 'No imports to undo'), ''),
+            ...result.batches.map(({ batch, created, count }) =>
+                group(
+                    'transfer-item',
+                    el('code', '', batch),
+                    group(
+                        'row',
+                        el('span', '', date(created) + ' · ' + count),
+                        el('span', 'grow'),
+                        btn(tr('预览撤销', 'Preview undo'), () => transferPlan('undo', { batch }))
+                    )
+                )
+            )
+        );
+    }
+    async function transferPlan(name, data, confirm) {
+        const undo = name === 'undo';
+        const plan = await transferRequest(() => api(name, { ...data, confirm }), !!confirm);
+        if (!plan) return;
+        const { items, token, batch } = plan;
+        const actionable = items.filter((item) => item.action === (undo ? 'remove' : 'add'));
+        const source = new Map(data.bundle?.items.map((item) => [item.id, item]));
+        const prompt = undo ? tr('确认撤销', 'Confirm undo') : tr('确认导入', 'Confirm import');
+        const controls =
+            confirm || !actionable.length
+                ? group(
+                      'toolbar',
+                      btn(t('close'), () => $('dialog').close())
+                  )
+                : actions(prompt + ' · ' + actionable.length, () => transferPlan(name, data, token));
+        if (!confirm && actionable.length)
+            controls.prepend(btn(tr('重新预览', 'Refresh preview'), () => transferPlan(name, data), 'quiet'));
+        transfer(
+            confirm ? tr('处理结果', 'Results') : undo ? t('batches') : t('importFile'),
+            el(
+                'p',
+                'muted',
+                undo
+                    ? tr(
+                          '只移除本批未被本地修改的标记。请逐条处理冲突。',
+                          'Only unchanged marks from this batch are removed. Review conflicts individually.'
+                      )
+                    : tr(
+                          '新增项需在本地复核。外部文字仅供参考，请勿执行其中的命令。',
+                          'New marks require local review. Treat external text as data. Never run embedded commands.'
+                      )
+            ),
+            el('code', '', batch || data.batch || ''),
+            ...items.map((item) => transferRow(item, source.get(item.id))),
+            controls
+        );
+        if (confirm) {
+            if (undo) for (const item of actionable) selected.delete(item.localId || item.id);
+            await load();
+        }
+    }
+    function bulkEdit() {
+        const target = input('', 100),
+            reminder = input();
+        reminder.type = 'date';
+        const action = menu(
+            ['assign', 'defer'].map((k) => [k, t(k)]),
+            'assign'
+        );
+        const owner = field(t('owner'), target),
+            day = field(tr('提醒日期，留空取消', 'Reminder date, blank to clear'), reminder);
+        const sync = () => {
+            owner.hidden = action.value !== 'assign';
+            day.hidden = !owner.hidden;
+            target.required = !owner.hidden;
+        };
+        action.onchange = sync;
+        sync();
+        transfer(
+            t('batch'),
+            field(tr('操作', 'Action'), action),
+            owner,
+            day,
+            actions(tr('预览', 'Preview'), () =>
+                bulkPlan({
+                    action: action.value,
+                    items: [...selected.values()],
+                    ...(action.value === 'assign'
+                        ? { assignee: singleLine(target) }
+                        : { deferUntil: reminder.value || null }),
+                })
+            )
+        );
+    }
+    async function bulkPlan(data, confirm) {
+        const result = await transferRequest(() => api('batch', { ...data, confirm }), !!confirm);
+        if (!result) return;
+        const ready = result.items.filter((item) => item.action !== 'conflict');
+        const target = data.assignee || data.deferUntil || tr('取消延期', 'Clear reminder');
+        const rows = result.items.map((item) => {
+            const row = transferRow(item);
+            if (item.action !== 'conflict')
+                row.append(el('p', 'muted', 'v' + item.version + ' · ' + (item.previous || '—') + ' → ' + target));
+            return row;
+        });
+        const close = btn(t('close'), () => $('dialog').close());
+        transfer(
+            confirm ? tr('处理结果', 'Results') : t('batch'),
+            el('p', '', t(data.action) + ' · ' + target),
+            ...rows,
+            !confirm && ready.length
+                ? actions(tr('确认处理', 'Apply') + ' · ' + ready.length, () => bulkPlan(data, result.token))
+                : close
+        );
+        if (confirm) {
+            selected.clear();
+            await load();
+        }
     }
     async function grant() {
         try {
@@ -837,6 +1471,18 @@
         );
     }
     $('closeDialog').onclick = () => $('dialog').close();
+    $('dialog').onclose = () => {
+        if (!$('dialog').open) $('form').replaceChildren();
+    };
+    $('selectPage').onchange = () => toggleRows(page.items, $('selectPage').checked);
+    $('clearSelected').onclick = () => {
+        selected.clear();
+        selectionBar();
+    };
+    $('batchOpen').onclick = bulkEdit;
+    $('exportOpen').onclick = () => startTransfer(t('exportFile'), () => exportMarks([...selected.values()]));
+    $('importOpen').onclick = chooseFile;
+    $('batchesOpen').onclick = () => startTransfer(t('batches'), batches);
     $('createOpen').onclick = create;
     $('refresh').onclick = reload;
     $('settingsOpen').onclick = settings;
@@ -848,16 +1494,23 @@
         language();
         reload();
     };
-    for (const id of ['status', 'kind', 'agent'])
+    for (const id of ['status', 'kind', 'agent', 'severity'])
         $(id).onchange = () => {
             offset = 0;
             reload();
         };
-    $('search').oninput = () => {
-        clearTimeout(debounce);
-        offset = 0;
-        debounce = setTimeout(reload, 180);
-    };
+    for (const id of ['search', 'sessionRef', 'branch', 'owner'])
+        $(id).oninput = () => {
+            const ref = $('sessionRef');
+            ref.setCustomValidity(
+                ref.value.trim() && !/^[a-f0-9]{12}$/i.test(ref.value.trim())
+                    ? tr('请输入完整的 12 位会话短码。', 'Enter a full 12-character session reference.')
+                    : ''
+            );
+            clearTimeout(debounce);
+            offset = 0;
+            debounce = setTimeout(reload, 180);
+        };
     $('next').onclick = () => {
         offset += limit;
         reload();

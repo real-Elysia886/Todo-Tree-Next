@@ -1,6 +1,6 @@
 # Todo Tree Next
 
-> **v1.3.1 · AI Agent review marks**
+> **v1.4.0 · Hand off and verify AI review marks**
 > Use the [MCP, CLI and private workbench](docs/AGENT_MARKS.md) without VS Code to record, trace, verify and hand off virtual code marks. The extension keeps compatibility and shows read-only diagnostics.
 
 
@@ -11,11 +11,15 @@
 Use Node.js 22.17 or newer. Download and extract `todo-tree-next-agent` from a successful [main build](https://github.com/real-Elysia886/Todo-Tree-Next/actions/workflows/ci.yml). In the folder containing the archive, install the three commands and launch a disposable demo.
 
 ```sh
-npm install -g ./real-elysia886-todo-tree-mcp-0.3.1.tgz
+npm install -g ./real-elysia886-todo-tree-mcp-0.4.0.tgz
 todo-tree-marks demo --lang en
 ```
 
 Open the private link from the terminal. Pick a mark, inspect the source, then reattach it to another line. Its previous evidence stays in the timeline. Stop the demo with Ctrl+C. In the project you want to review, run `todo-tree-marks serve` and point your client at `todo-tree-mcp` with the same absolute project path. The default `manual` mode asks before every agent write. [Set up Claude Code or another client](docs/AGENT_MARKS.md).
+
+**Continue in another clone.** Run `todo-tree-marks doctor` in each project. In the [Agent Inbox](docs/AGENT_MARKS.md#handoff-between-clones), select marks, edit the export preview, then import the file in the second project. Confirm moves before attaching a new location. The [optional CI review](docs/REVIEW_CI.md) checks a separate minimal manifest against the target commit.
+
+**Upgrading from 1.3.1** Keep your current workspace and private store. Back up the closed database, install Agent 0.4.0 and check the reported version and policy. [Rollback steps](docs/COMPATIBILITY.md).
 
 **Upgrading from 1.3.0** Each working directory now has a private store tied to its filesystem identity. Before creating new marks, verify ownership and run `todo-tree-marks import` in the original project to copy its history. Existing approvals and automatic policies stay behind. [Migration and recovery](docs/COMPATIBILITY.md).
 
@@ -98,7 +102,7 @@ npm run package:vsix
 - Press F5 in VS Code for a development host. Open `output/playwright/demo-light.html` or `demo.html` in a browser for a standalone preview with sample data. Pick **Review staged**, then **Simulate staging P3**. The demo evaluates an embedded patch locally without reading your workspace.
 - `npm run verify` checks Rust, strict TypeScript, lint, formatting, extension tests, compiled MCP and CLI integration tests, then bundles the extension.
 - Set `VSCODE_EXECUTABLE` to the absolute path of the desktop executable. `npm run test:vsix` packages, compares the compiled assets byte for byte and runs an isolated host against the extracted VSIX.
-- `npm run test:all` also verifies the installed Agent package, the browser workbench and all twelve regression cases in a desktop host. Use local Chrome or Edge and set `VSCODE_EXECUTABLE`. See the [v1.3.1 verification matrix](docs/RELIABILITY.md).
+- `npm run test:all` also verifies the installed Agent package, the browser workbench and all twelve regression cases in a desktop host. Use local Chrome or Edge and set `VSCODE_EXECUTABLE`. See the [v1.4.0 verification matrix](docs/RELIABILITY.md).
 - The default `auto` engine tries Rust and falls back to ripgrep for unsupported features such as multiline regex. Choose `rust` to surface failures explicitly. The default file limit is 1 MiB.
 - Git history and agent context require a trusted workspace. Read the [agent interface](docs/AGENT_INTERFACE.md) before connecting a client that may receive source excerpts.
 

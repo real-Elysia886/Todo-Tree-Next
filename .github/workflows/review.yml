@@ -1,0 +1,109 @@
+name: Reviewed Agent manifest
+
+# A maintainer reviews the raw artifact and supplies the pins independently.
+# Do not trigger this workflow from a PR or compute the trust inputs from its JSON.
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: Run ID containing agent-review with review.json (leave blank for a small inline file)
+        type: string
+      inline:
+        description: Optional base64 of reviewed public JSON when no run ID is supplied
+        type: string
+      exercise:
+        description: Test the checker without issuing a CI receipt
+        type: boolean
+        default: false
+      sha256:
+        description: Independently approved SHA-256 of review.json
+        type: string
+        required: true
+      base:
+        description: Full merge-base commit
+        type: string
+        required: true
+      head:
+        description: Full target commit in this repository
+        type: string
+        required: true
+      count:
+        description: Reviewed number of marks across the repository
+        type: string
+        required: true
+      minimum:
+        description: Minimum blocking risk
+        type: choice
+        options: [critical, high, normal, low]
+        default: critical
+permissions:
+  contents: read
+  actions: read
+jobs:
+  review:
+    name: ${{ inputs.exercise && 'Exercise only (no receipt)' || 'Reviewed repository manifest' }}
+    if: github.ref_name == github.event.repository.default_branch && github.ref_type == 'branch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate independent inputs
+        env:
+          RUN_ID: ${{ inputs.run }}
+          INLINE: ${{ inputs.inline }}
+          BASE: ${{ inputs.base }}
+          HEAD: ${{ inputs.head }}
+          COUNT: ${{ inputs.count }}
+          SHA: ${{ inputs.sha256 }}
+        run: |
+          [[ "$HEAD" =~ ^[0-9a-f]{40}$ && "$BASE" =~ ^[0-9a-f]{40}$ && "$COUNT" =~ ^(0|[1-9][0-9]{0,5})$ && "$SHA" =~ ^[0-9a-f]{64}$ ]] || exit 2
+          if [[ -n "$RUN_ID" ]]; then
+            [[ "$RUN_ID" =~ ^[0-9]+$ && -z "$INLINE" ]] || exit 2
+          else
+            [[ -n "$INLINE" ]] || exit 2
+            mkdir reviewed
+            printf '%s' "$INLINE" | base64 --decode > reviewed/review.json
+          fi
+      - name: Load checker from the reviewed default branch revision
+        uses: actions/checkout@v6
+        with:
+          path: checker
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: npm ci --prefix checker/mcp --ignore-scripts && npm run build --prefix checker/mcp
+      - name: Checkout target as data only
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.head }}
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        if: inputs.run != ''
+        with:
+          name: agent-review
+          path: reviewed
+          run-id: ${{ inputs.run }}
+          github-token: ${{ github.token }}
+      - name: Check approved scope and commit
+        env:
+          EXERCISE: ${{ inputs.exercise }}
+          REVIEW_BASE: ${{ inputs.base }}
+          TODO_TREE_REVIEW_TRUST: >-
+            {"repository":${{ toJSON(github.repository) }},"base":${{ toJSON(inputs.base) }},"head":${{ toJSON(inputs.head) }},
+             "scope":"repository","count":${{ toJSON(fromJSON(inputs.count)) }},"sha256":${{ toJSON(inputs.sha256) }},
+             "minimum":${{ toJSON(inputs.minimum) }},"reviewer":${{ toJSON(github.actor) }}}
+        run: |
+          args=()
+          if [[ "$EXERCISE" != true ]]; then args=(--agent-receipt receipt.json); fi
+          status=0
+          node checker/mcp/dist/mcp/src/check.js --root target --base "$REVIEW_BASE" --agent-manifest reviewed/review.json --agent-strict "${args[@]}" --format json > result.json || status=$?
+          if [[ -s result.json ]]; then jq -c '.agent' result.json; fi
+          echo "Checker exit code $status"
+          exit "$status"
+      - name: Retain the Agent result separately from TODO patch text
+        if: always() && hashFiles('receipt.json') != ''
+        uses: actions/upload-artifact@v6
+        with:
+          name: agent-receipt
+          path: receipt.json

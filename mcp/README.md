@@ -10,13 +10,19 @@ The MCP server and CLI work without VS Code. They share the staged and branch TO
 Download and extract the `todo-tree-next-agent` artifact from [GitHub Actions](https://github.com/real-Elysia886/Todo-Tree-Next/actions/workflows/ci.yml). With Node 22.17+ run these commands from the directory containing the archive.
 
 ~~~sh
-npm install -g ./real-elysia886-todo-tree-mcp-0.3.1.tgz
+npm install -g ./real-elysia886-todo-tree-mcp-0.4.0.tgz
 todo-tree-marks demo --lang en
 ~~~
 
-Stop the demo with Ctrl+C. Run `todo-tree-marks serve` in the target workspace. Connect your MCP client to `todo-tree-mcp` with the absolute workspace path as its argument. Check that initialization reports 0.3.1. A client pointing at `mcp/dist/index.js` may still be running 0.1.0. Repoint it to the installed command or the compiled entry below and reconnect.
+Stop the demo with Ctrl+C. Run `todo-tree-marks serve` in the target workspace. Connect your MCP client to `todo-tree-mcp` with the absolute workspace path as its argument. Check that initialization reports 0.4.0. A client pointing at `mcp/dist/index.js` may still be running 0.1.0. Repoint it to the installed command or the compiled entry below and reconnect.
 
 Upgrading from 0.3.0 starts a new private store in manual mode. Verify the original project's ownership before copying old history with `todo-tree-marks import` in an interactive terminal. The old database remains intact. Approvals and automatic permissions are never transferred. See the mark guide for moving projects, optional local snapshots and disabling selected source previews.
+
+## Hand off a review
+
+Run `todo-tree-marks init` to preview Claude Code and stdio launch commands, then `todo-tree-marks doctor` to check the effective policy and optional scanner. Both are read-only. Use the workbench to export selected marks and confirm an import on another machine. The file follows `schemas/handoff-v1.schema.json`. Treat its free text as untrusted. It carries no grants. Cross-file matches require confirmation.
+
+Use `todo-tree-marks manifest --repository OWNER/NAME --base main` to preview the separate repository review. CI is advisory by default. Strict mode requires independent approval of the file digest, repository, count, merge base, head and scope. See the [review protocol](https://github.com/real-Elysia886/Todo-Tree-Next/blob/main/docs/REVIEW_CI.md) and [中文交接指南](https://github.com/real-Elysia886/Todo-Tree-Next/blob/main/docs/AGENT_MARKS_CN.md).
 
 ## Build and run from source
 

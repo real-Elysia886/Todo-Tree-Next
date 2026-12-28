@@ -1,5 +1,12 @@
 # Todo Tree Change Log
 
+## v1.4.0 · Review across clones
+
+- Preview client setup and inspect capabilities with Agent 0.4.0. Preview, edit and transfer selected marks using a versioned handoff with conflict reporting and batch undo.
+- Inspect rename and extraction candidates, attach the new location manually and keep earlier verification rounds. Distinguish Agent reports, human checks and reviewed CI receipts.
+- Filter the bilingual Agent Inbox by session, branch, risk and assignee. Preview assignments and reminders. Keep decisions on individual risks.
+- Add optional commit-bound Agent review alongside existing TODO policy output. Require a separately reviewed manifest digest and scope in strict mode. Keep the existing schema 3 store and old migration command.
+
 ## v1.3.1 · Reliable review and handoff
 
 - Bind local stores to project and worktree identities. Use the interactive `todo-tree-marks import` command to copy old history into an empty store. Check the original project first. Automatic permissions reset to manual.

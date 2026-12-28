@@ -11,6 +11,20 @@ permissions:
   contents: read
 
 jobs:
+  minimum:
+    name: Node 22.17 compatibility
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.17.0'
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci && npm ci --prefix mcp
+      - run: npm run scanner:build
+      - run: npm run mcp:test
+      - run: npm run package:agent
+
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -24,12 +38,12 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           cache-dependency-path: |
             package-lock.json
@@ -81,9 +95,13 @@ jobs:
       - name: Verify clean install of the Agent CLI, workbench and MCP package
         run: npm run package:agent
 
+      - name: Record original Agent archive digest
+        if: runner.os == 'Linux'
+        run: sha256sum output/agent/*.tgz
+
       - name: Upload portable Agent package
         if: runner.os == 'Linux'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: todo-tree-next-agent
           path: output/agent/*.tgz
@@ -120,8 +138,13 @@ jobs:
           xvfb-run -a npm run test:vsix
           xvfb-run -a npm run test:p1
 
+      - name: Record original VSIX digest
+        shell: bash
+        run: |
+          node -e "const fs=require('node:fs'); for(const f of fs.readdirSync('.').filter(f=>f.endsWith('.vsix'))) console.log(require('node:crypto').createHash('sha256').update(fs.readFileSync(f)).digest('hex'),f)"
+
       - name: Upload VSIX artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: todo-tree-next-${{ matrix.os }}-${{ runner.arch }}
           path: "*.vsix"
@@ -133,7 +156,7 @@ jobs:
 
       - name: Upload standalone demos
         if: runner.os == 'Linux'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: todo-tree-next-demo
           path: output/playwright/demo*.html

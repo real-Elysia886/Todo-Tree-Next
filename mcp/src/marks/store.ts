@@ -1,7 +1,7 @@
 import { chmodSync, mkdirSync, existsSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { connect, dataFile, projectIdentity, kinds, statuses } from '../../../core/markReader.js';
-import { workspaceRoot, relativeFile } from '../../../core/markLocation.js';
+import { digest, workspaceRoot, relativeFile } from '../../../core/markLocation.js';
 import {
     operator,
     defaultPolicy,
@@ -35,6 +35,9 @@ export class Store {
         try {
             if (process.platform !== 'win32') chmodSync(file, 0o600);
             this.db.exec('PRAGMA secure_delete=ON;');
+            this.db.function('session_ref', { deterministic: true }, (agent, id) =>
+                digest(String(agent) + '\0' + String(id)).slice(0, 12)
+            );
             this.write(() => {
                 const version = this.db.prepare('PRAGMA user_version').get()?.user_version;
                 if (version === 0) {
@@ -224,18 +227,37 @@ export class Store {
         this.db.prepare('DELETE FROM grants WHERE id=?').run(id);
     }
 
-    get(id: string): Mark {
+    find(id: string): Mark | undefined {
         const row = this.db.prepare('SELECT data FROM marks WHERE id=?').get(id);
-        if (!row) throw new Error('Unknown mark for this workspace.');
-        return JSON.parse(String(row.data));
+        return row ? JSON.parse(String(row.data)) : undefined;
+    }
+    get(id: string): Mark {
+        const m = this.find(id);
+        if (!m) throw new Error('Unknown mark for this workspace.');
+        return m;
+    }
+
+    transfers(batch?: string) {
+        const sql =
+            "SELECT data FROM marks WHERE json_extract(data,'$.transfer.batch') " +
+            (batch ? '=?' : 'IS NOT NULL') +
+            ' ORDER BY id';
+        return this.db
+            .prepare(sql)
+            .all(...(batch ? [batch] : []))
+            .map((row) => JSON.parse(String(row.data)) as Mark);
+    }
+
+    removeInTransaction(id: string, version: number) {
+        const m = this.get(id);
+        if (m.version !== version) throw new Error('Stale mark version. Refresh before removing.');
+        this.db.prepare('DELETE FROM marks WHERE id=?').run(id);
+        this.db.prepare('DELETE FROM pending WHERE instr(message,?)>0').run(id);
     }
 
     forget(id: string, version: number) {
         this.write(() => {
-            const m = this.get(id);
-            if (m.version !== version) throw new Error('Stale mark version. Refresh before removing.');
-            this.db.prepare('DELETE FROM marks WHERE id=?').run(id);
-            this.db.prepare('DELETE FROM pending WHERE instr(message,?)>0').run(id);
+            this.removeInTransaction(id, version);
         });
         return { removed: id };
     }
@@ -270,6 +292,13 @@ export class Store {
         return m;
     }
 
+    allMarks() {
+        return this.db
+            .prepare('SELECT data FROM marks ORDER BY id')
+            .all()
+            .map((row) => JSON.parse(String(row.data)) as Mark);
+    }
+
     list(q: Query = {}, privateSearch = false) {
         const predicates: string[] = [];
         const args: string[] = [];
@@ -282,10 +311,20 @@ export class Store {
         match('status', q.status);
         match("json_extract(data,'$.kind')", q.kind);
         match("json_extract(data,'$.origin.agent')", q.agent);
+        match("json_extract(data,'$.assignee')", q.assignee);
+        match("json_extract(data,'$.git.branch')", q.branch);
+        match(
+            "session_ref(json_extract(data,'$.origin.agent'),json_extract(data,'$.origin.conversation.id'))",
+            q.sessionRef
+        );
+        match(
+            "CASE json_extract(data,'$.kind') WHEN 'critical' THEN 'critical' ELSE coalesce(json_extract(data,'$.risk'),'normal') END",
+            q.risk
+        );
         if (q.search) {
             const keys = ['id', 'reason', 'verification', 'anchor.file', 'origin.agent', 'assignee', 'symbol'];
             if (privateSearch) keys.push('origin.conversation.id', 'origin.conversation.title');
-            const details = ['note', 'actor.agent', 'assignee', 'verification'];
+            const details = ['note', 'actor.agent', 'assignee', 'verification', 'evidence.check'];
             if (privateSearch) details.push('actor.conversation.id', 'actor.conversation.title');
             const matches = (source: string, fields: string[]) =>
                 fields.map((k) => 'instr(lower(json_extract(' + source + ",'$." + k + "')),lower(?))>0").join(' OR ');

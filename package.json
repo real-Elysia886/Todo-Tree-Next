@@ -10,7 +10,7 @@
     "scanner",
     "multi-root ready"
   ],
-  "version": "1.3.1",
+  "version": "1.4.0",
   "license": "MIT",
   "icon": "resources/todo-tree.png",
   "publisher": "real-Elysia886",
@@ -50,6 +50,7 @@
     "test:host": "npm run mcp:build && npm run scanner:build && npm run webpack && node scripts/test-host.cjs",
     "test:p1": "node scripts/test-p1.cjs",
     "scanner:test": "cargo fmt --manifest-path scanner/Cargo.toml -- --check && cargo clippy --manifest-path scanner/Cargo.toml --all-targets --locked -- -D warnings && cargo test --manifest-path scanner/Cargo.toml --locked",
+    "bench:marks": "npm run mcp:build && node mcp/test/bench-marks.mjs",
     "bench:agent": "node bench/agent.js",
     "verify": "npm run scanner:test && npm run scanner:build && npm run typecheck && npm run typecheck:strict && npm run lint:check && npm run format:check && npm test && npm run mcp:test && npm run webpack",
     "test:vsix": "npm run mcp:build && node scripts/package.cjs --test",

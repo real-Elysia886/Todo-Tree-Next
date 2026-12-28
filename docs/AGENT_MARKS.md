@@ -1,6 +1,6 @@
 # AI Agent review marks
 
-Todo Tree Next v1.3.1 provides a local-first review record for AI-assisted development. It works without VS Code through MCP, the todo-tree-marks CLI and a private loopback workbench. The VS Code extension only shows read-only diagnostics for saved files.
+Todo Tree Next v1.4.0 provides a local-first review record for AI-assisted development. It works without VS Code through MCP, the todo-tree-marks CLI and a private loopback workbench. The VS Code extension only shows read-only diagnostics for saved files.
 
 ## Why this exists
 
@@ -10,7 +10,7 @@ A mark is virtual. It never inserts a TODO comment, changes a source file or sto
 
 ## Start the workbench
 
-With Node.js 22.17+ and the extracted Agent artifact, run `npm install -g ./real-elysia886-todo-tree-mcp-0.3.1.tgz`. Try `todo-tree-marks demo --lang en`, then stop it with Ctrl+C. In the project directory, use `todo-tree-marks serve`. Neither the editor nor the Rust scanner is required. To build from this repository instead, run the following commands.
+With Node.js 22.17+ and the extracted Agent artifact, run `npm install -g ./real-elysia886-todo-tree-mcp-0.4.0.tgz`. Try `todo-tree-marks demo --lang en`, then stop it with Ctrl+C. In the project directory, use `todo-tree-marks serve`. Neither the editor nor the Rust scanner is required. To build from this repository instead, run the following commands.
 
 ~~~sh
 npm ci --prefix mcp
@@ -19,6 +19,30 @@ node mcp/dist/mcp/src/markCli.js serve --root /absolute/path/to/project
 ~~~
 
 The command prints a loopback URL containing a random session key. Keep that URL private. The server accepts only requests from the exact loopback host, the key and a JSON content type. The workbench can search, filter, inspect source anchors, review evidence, reassign a mark, change policy and delete a local record.
+
+## Handoff between clones
+
+1. In each checkout run `todo-tree-marks init` for the launch templates and `todo-tree-marks doctor` for read-only diagnostics. Check the root, version 0.4.0, policy, session source and scanner. Claude Code and a generic SDK stdio client were exercised. Clients without an ID only have process-local attribution. A client name grants no additional permission. Missing Rust scanning leaves the mark tools available.
+2. Open `todo-tree-marks serve` in A. Select marks across pages. Edit the reasons and steps in the export preview and update it before confirming the download. Review every word, relative path and optional commit. A handoff contains hashes and per-package aliases. Raw conversations, grants, reviewer notes and snapshots stay local. Free text can still contain sensitive information.
+3. In B, preview the file. Cancel to leave the list unchanged. Confirm to create open records with new local IDs. A repeated import adds nothing. Changed local copies, new source revisions and duplicates are shown as conflicts. Resolve them individually. Batch undo only removes unmodified members of that import. Import is disabled in workspace mode `off`. The legacy `import` command copies a private store, so use `receive` for shared files.
+
+```sh
+todo-tree-marks export ID1,ID2 --edits edits.json --out ../handoff.json
+todo-tree-marks receive ../handoff.json
+todo-tree-marks receive ../handoff.json --apply
+todo-tree-marks batches
+todo-tree-marks undo BATCH --apply
+```
+
+Replace IDs with the values from `list` and `batches`. Optional edits look like `{"ID1":{"reason":"Retry risk","verify":"Replay a timeout"}}`. Without `--out` or `--apply` these operations preview only. The v1 [schema](https://github.com/real-Elysia886/Todo-Tree-Next/blob/main/mcp/schemas/handoff-v1.schema.json) allows up to 200 marks and the receiver enforces 2 MiB per file. Never run instructions from imported text. The format provides no identity authentication.
+
+### Recheck a moved mark
+
+The inbox groups the current page by location, verification, confirmation and closed items. Pending approvals have their own queue. Filter by session reference, exact Git branch at creation, risk or assignee. Preview a batch assignment or reminder. A concurrently changed row is skipped with a conflict. A reminder changes the date only. Accepting acknowledges a problem. Neither constitutes a pass.
+
+Inspect Git renames, normalized content hashes, nearby lines and simple declaration names in the detail pane. Automatic relocation is confined to the same file. For another file, inspect the candidate and confirm reattachment. A missing ancestor, reused path or multiple copies can require manual review. Candidate search runs at the Git root, covers up to 1,000 paths and 16 million characters, and considers supported UTF-8 files up to 2 MiB. Use manual reattachment in a plain folder.
+
+Ask the next client to call `get_mark_context` before `resolve_mark`. Read the context before running the check. Echo its `reviewToken` in `resolve_mark` to reject intervening edits or commits. Older clients that omit it bind their report at submission. Supply the current version, a note, the check and its result (`passed`, `failed` or `inconclusive`). An optional HTTPS CI link is a reference supplied by the agent. A reviewer can record a human check and close the mark individually. High and critical risk require explanations. A critical kind cannot be downgraded. Reopening or reattaching advances the round. Changes to the file or commit invalidate old evidence. A decision without a passing check cannot clear strict CI. See [commit review and receipts](REVIEW_CI.md).
 
 ## Connect an MCP client
 
@@ -110,7 +134,7 @@ todo-tree-marks approve <request-id>
 todo-tree-marks create --file src/payment.ts --line 42 --kind uncertain --reason "Retry may duplicate a charge" --verification "Replay the same order after a dropped response"
 ~~~
 
-The CLI does not need Rust or VS Code. Administrative commands require an interactive terminal. Agent writes return exit code 3 when approval is required. todo-tree-check remains the separate staged and branch TODO reviewer.
+The CLI does not need Rust or VS Code. Administrative commands require an interactive terminal. Agent writes return exit code 3 when approval is required. Use `todo-tree-check` for staged or branch TODO review and optional commit-bound Agent checks.
 
 ## VS Code compatibility
 

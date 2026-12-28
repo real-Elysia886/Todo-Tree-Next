@@ -35,11 +35,44 @@ export const createSchema = rangeSchema.extend({
 export const updateSchema = z
     .object({ id: idSchema, version: coord, note: text(1200), assignee: text(100).optional() })
     .strict();
+export const risks = ['low', 'normal', 'high', 'critical'] as const;
+export const riskSchema = z.enum(risks);
+export const riskOf = (m: Mark) => (m.kind === 'critical' ? 'critical' : (m.risk ?? 'normal'));
+export const daySchema = z.string().date();
+const checkFields = { check: text(800).optional(), result: z.enum(['passed', 'failed', 'inconclusive']).optional() };
+const ciUrl = text(500)
+    .url()
+    .refine((value) => {
+        if (!URL.canParse(value)) return false;
+        const u = new URL(value);
+        return u.protocol === 'https:' && !u.username && !u.password && !u.search && !u.hash;
+    }, 'Use an HTTPS URL without credentials, query or fragment.');
+export const resolveSchema = updateSchema.extend({
+    ...checkFields,
+    ciUrl: ciUrl.optional(),
+    reviewToken: z
+        .string()
+        .regex(/^[a-f0-9]{64}$/)
+        .optional()
+        .describe('Echo the reviewToken from get_mark_context taken before running the check.'),
+});
 export const humanSchema = z
     .object({
         id: idSchema,
         version: coord,
-        action: z.enum(['accept', 'dismiss', 'resolve', 'reopen', 'note', 'reanchor']),
+        action: z.enum(['accept', 'dismiss', 'resolve', 'reopen', 'note', 'reanchor', 'defer', 'risk', 'evidence']),
+        ...checkFields,
+        expectedCommit: z
+            .string()
+            .regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
+            .nullable()
+            .optional(),
+        expectedHash: z
+            .string()
+            .regex(/^[a-f0-9]{64}$/)
+            .optional(),
+        risk: riskSchema.optional(),
+        deferUntil: daySchema.nullable().optional(),
         note: text(1200).optional(),
         assignee: text(100).optional(),
         range: rangeSchema.optional(),
@@ -51,6 +84,13 @@ export const querySchema = z
         kind: z.enum(kinds).optional(),
         agent: text(100).optional(),
         search: text(200).optional(),
+        sessionRef: z
+            .string()
+            .regex(/^[a-f0-9]{12}$/)
+            .optional(),
+        risk: riskSchema.optional(),
+        branch: text(256).optional(),
+        assignee: text(100).optional(),
         offset: z.number().int().nonnegative().safe().optional(),
         limit: z.number().int().min(1).max(200).optional(),
     })
@@ -105,8 +145,18 @@ export type Event = {
     verification?: string;
     range?: Required<Span>;
     git?: Mark['git'];
+    evidence?: {
+        source: 'agent' | 'human' | 'ci';
+        check: string;
+        result: 'passed' | 'failed' | 'inconclusive';
+        ciUrl?: string;
+    };
+    risk?: Mark['risk'];
+    deferUntil?: string | null;
 };
 export type Mark = MarkSummary & {
+    risk?: z.infer<typeof riskSchema>;
+    deferUntil?: string;
     created: string;
     updated: string;
     symbol?: string;
@@ -116,11 +166,12 @@ export type Mark = MarkSummary & {
     snapshot?: string[];
     round?: number;
     recurrenceOf?: string;
+    transfer?: { id: string; version: number; round: number; batch: string; checksum: string };
     anchorGit?: { branch?: string; commit?: string };
     history: Event[];
 };
 export type Input = z.infer<typeof createSchema>;
-export type Edit = z.infer<typeof updateSchema>;
+export type Edit = z.infer<typeof resolveSchema>;
 export type Human = z.infer<typeof humanSchema>;
 export type Query = z.infer<typeof querySchema>;
 
@@ -233,8 +284,11 @@ export function publicMark(m: Mark, details = false) {
         git,
         symbol,
         origin: publicActor(origin),
+        risk: riskOf(m),
+        deferUntil: m.deferUntil,
         round: m.round ?? 1,
         recurrenceOf: m.recurrenceOf,
+        transfer: m.transfer && { id: m.transfer.id, version: m.transfer.version, round: m.transfer.round },
         anchorGit: m.anchorGit,
         anchor: { file, line, column, endLine, endColumn } satisfies Span,
         ...(details
@@ -253,7 +307,13 @@ export function publicMark(m: Mark, details = false) {
                           assignee,
                           verification,
                           range,
+                          evidence,
+                          risk,
+                          deferUntil,
                       }) => ({
+                          evidence,
+                          risk,
+                          deferUntil,
                           at,
                           via,
                           tool,

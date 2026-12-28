@@ -1,6 +1,6 @@
 # Todo Tree Next
 
-> **v1.3.1 · AI Agent 代码标记**
+> **v1.4.0 · 跨项目交接与提交复核**
 > 通过 [MCP、CLI 和独立工作台](docs/AGENT_MARKS_CN.md)，不打开 VS Code 也能按授权记录、追溯、验证和交接虚拟代码标记。扩展保持兼容，只显示只读提示。
 
 
@@ -11,11 +11,15 @@
 准备 Node.js 22.17 或更高版本。在 [GitHub Actions](https://github.com/real-Elysia886/Todo-Tree-Next/actions/workflows/ci.yml) 选择成功的 main 构建，下载并解压 `todo-tree-next-agent`。进入压缩包所在目录执行以下命令。
 
 ```sh
-npm install -g ./real-elysia886-todo-tree-mcp-0.3.1.tgz
+npm install -g ./real-elysia886-todo-tree-mcp-0.4.0.tgz
 todo-tree-marks demo --lang zh
 ```
 
 打开终端打印的私有链接，在示例项目里选一条待复核标记，查看来源和验证记录，再把它重新定位到另一行。旧验证留在历史里，新位置会要求重新检查。按 Ctrl+C 结束示例。在自己的项目目录运行 `todo-tree-marks serve`，把 MCP 客户端的 `todo-tree-mcp` 指向同一项目。默认 `manual` 模式下每次 Agent 写入都需授权。详见[接入 Claude Code 与其他客户端](docs/AGENT_MARKS_CN.md)。
+
+**在另一份克隆中接手** 在两份项目里分别运行 `todo-tree-marks doctor`。打开[复核收件箱](docs/AGENT_MARKS_CN.md#跨克隆交接)，选择标记并编辑导出预览。在另一个项目预览并确认导入。跨文件移动由人确认。[可选的 CI 复核](docs/REVIEW_CI.md#提交审查)用独立的最小清单检查目标提交。
+
+**从 1.3.1 升级** 原工作区可继续使用现有私有库。停止写入并备份后安装 Agent 0.4.0，核对实际版本和生效权限。[迁移与回滚方法](docs/AGENT_MARKS_CN.md#升级和迁移)。
 
 **从 1.3.0 升级** 新版本将标记库绑定到具体工作目录及 Git 管理目录。确认原项目归属后，在创建新标记前运行 `todo-tree-marks import` 复制历史。旧库会保留，旧授权和自动写入策略不会带入。[查看迁移步骤和数据边界](docs/AGENT_MARKS_CN.md#升级和迁移)。
 

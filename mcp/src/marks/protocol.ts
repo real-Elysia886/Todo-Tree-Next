@@ -1,7 +1,8 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+import { capabilities } from './diagnostics.js';
 import { Marks } from './service.js';
-import { createSchema, idSchema, querySchema, session, updateSchema, type Actor } from './model.js';
+import { createSchema, idSchema, querySchema, session, updateSchema, resolveSchema, type Actor } from './model.js';
 
 const readOnly = { readOnlyHint: true, openWorldHint: false };
 const write = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
@@ -69,7 +70,13 @@ export function registerMarks(server: McpServer, root: string) {
             inputSchema: {},
             annotations: readOnly,
         },
-        () => result({ ...marks().policy(actor()), interactiveApproval: forms() })
+        () =>
+            result({
+                ...marks().policy(actor()),
+                interactiveApproval: forms(),
+                capabilities: capabilities(actor(), forms()),
+                client: server.server.getClientVersion()?.name,
+            })
     );
     server.registerTool(
         'create_mark',
@@ -85,7 +92,7 @@ export function registerMarks(server: McpServer, root: string) {
         'list_marks',
         {
             description:
-                'Search review marks across agents by status, kind, agent, or search string. Counts include all matches. Defaults to 50, maximum 200.',
+                'Search review marks by status, kind, agent, sessionRef, branch, risk, assignee or search string. Counts include all matches. Defaults to 50, maximum 200.',
             inputSchema: querySchema,
             annotations: readOnly,
         },
@@ -114,8 +121,9 @@ export function registerMarks(server: McpServer, root: string) {
     server.registerTool(
         'resolve_mark',
         {
-            description: 'Submit verification evidence for human review. Does not close the mark.',
-            inputSchema: updateSchema.omit({ assignee: true }).extend({ requestApproval: ask }),
+            description:
+                'Submit check, result (passed/failed/inconclusive), optional HTTPS ciUrl and note for review. Echo reviewToken from get_mark_context before the check. Agent-reported evidence cannot close the mark or attest CI.',
+            inputSchema: resolveSchema.omit({ assignee: true }).extend({ requestApproval: ask }),
             annotations: write,
         },
         ({ requestApproval, ...input }) => change({ action: 'resolve', input }, requestApproval)
