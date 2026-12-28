@@ -5,13 +5,15 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 it('T01 previews both clients and checks the default policy without creating any files or loading a scanner', () => {
-    const base = realpathSync(mkdtempSync(join(tmpdir(), 'doctor-')));
-    const root = join(base, 'project');
-    mkdirSync(root);
+    const base = mkdtempSync(join(tmpdir(), 'doctor-'));
+    const project = join(base, 'project');
+    mkdirSync(project);
     try {
+        // Windows runners can supply an 8.3 TEMP alias. Both previews must report the canonical directory.
+        const root = realpathSync.native(project);
         for (const cmd of ['init', 'doctor']) {
             const r = spawnSync(process.execPath, [resolve('dist/mcp/src/markCli.js'), cmd], {
-                cwd: root,
+                cwd: project,
                 windowsHide: true,
                 encoding: 'utf8',
                 env: {
@@ -30,7 +32,11 @@ it('T01 previews both clients and checks the default policy without creating any
                 capabilities: { scanner: false, session: 'launcher', marks: true },
                 store: 'absent',
             });
-            if (cmd === 'init') expect(JSON.parse(r.stdout).templates.stdio.args).toEqual([root]);
+            if (cmd === 'init') {
+                const { templates } = JSON.parse(r.stdout);
+                expect(templates.stdio.args).toEqual([root]);
+                expect(templates.claude.args).toEqual(['claude', '--root', root]);
+            }
             expect(readdirSync(base)).toEqual(['project']);
             expect(readdirSync(root)).toEqual([]);
         }

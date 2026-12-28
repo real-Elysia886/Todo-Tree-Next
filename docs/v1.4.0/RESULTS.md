@@ -92,6 +92,7 @@ node mcp/test/live-handoff.mjs verify $demo
 - 工作台组合为中文浅色 1360、英文深色 1360、中文深色 390、英文浅色 720。另验中英文交接和 Inbox，含 360 像素窄屏。独立 VS Code 1.151.1 配置中用 `pwsh -NoProfile -File scripts/test-installed.ps1 -Vsix ./elysia-todo-tree-win32-x64-1.4.0.vsix` 验证扩展安装与宿主。Agent 包安装后检查 CLI、stdio、交接、检查器及资源。
 - Windows 以目录联接和硬链接测试本机边界。POSIX 权限断言仅在 Unix 运行。跨平台 CI 的 Node 22.17.0 兼容任务单独在 Linux 执行。Node 24 三平台矩阵各运行十个可移植 P1，Linux 还运行 Chrome、Xvfb 打包宿主与完整十二项。Windows 和 macOS 的无桌面 CI 明确跳过 E01/E02。Windows 本机补测了桌面，未声称 macOS 已做桌面实装。
 - 项目命令的 Node 版本由 `setup-node` 选择。Action 本身的 JavaScript 运行时由相应 Action 的 `action.yml` 定义，二者分别核对。
+- [首次三平台运行](https://github.com/real-Elysia886/Todo-Tree-Next/actions/runs/52228475295)中，Linux、macOS 和最低 Node 兼容任务通过。Windows 的 T01 将临时目录的 8.3 短路径与诊断返回的完整路径直接比较，MCP 通过 95/96，打包未执行。修正后仍从原始目录启动，分别核对根目录和两种客户端模板中的规范路径。最终交付需以修正后同一提交的全套产物为准。
 
 ## 复核某一次提交
 
